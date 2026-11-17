@@ -6,6 +6,10 @@ BACK_PORT    = 8080
 FRONT_PORT   = 5173
 GIT_VERSION := $(shell git describe --tags --exact-match 2>/dev/null || echo "dev")
 
+# Recent distros (Ubuntu 24.04+, Debian 13) only ship WebKitGTK 4.1:
+# Wails must be told, or the Manager build fails on Linux.
+WAILS_TAGS  := $(if $(filter Linux,$(shell uname -s)),-tags webkit2_41,)
+
 # --- All : build tout + lance le Manager ---
 all: build manager
 	@echo ""
@@ -24,7 +28,9 @@ start:
 stop:
 	@echo "Stopping socAdmin..."
 	@lsof -ti :$(BACK_PORT) | xargs kill -9 2>/dev/null && echo "Backend stopped  (:$(BACK_PORT))" || echo "Backend not running"
-	@pkill -f "soca-manager" 2>/dev/null && echo "Manager stopped" || echo "Manager not running"
+	@pkill -f "[s]oca-manager" 2>/dev/null && echo "Manager stopped" || echo "Manager not running"
+	@# Wails turns SIGTERM into a window close, which only hides the Manager: force it.
+	@sleep 2; pkill -9 -f "[s]oca-manager" 2>/dev/null || true
 
 # --- Reload : stop tout + clean + rebuild + relance le Manager ---
 reload: stop
@@ -43,6 +49,18 @@ build:
 	@echo "Build done → bin/socadmin"
 
 # --- Install les dépendances ---
+# --- Linux : installe le helper root une fois (plus de mot de passe à chaque action) ---
+# Le Manager lancé depuis le repo passe sinon par pkexec à chaque start/stop.
+# La règle sudoers ne vaut que pour l'utilisateur courant. Relancer après une
+# modification de build/linux/soca-helper.
+install-helper:
+	@sudo install -D -m 755 -o root -g root build/linux/soca-helper /usr/lib/soca-manager/soca-helper
+	@echo '$(USER) ALL=(root) NOPASSWD: /usr/lib/soca-manager/soca-helper' > /tmp/soca-manager-sudoers
+	@sudo visudo -cf /tmp/soca-manager-sudoers >/dev/null
+	@sudo install -m 440 -o root -g root /tmp/soca-manager-sudoers /etc/sudoers.d/soca-manager
+	@rm -f /tmp/soca-manager-sudoers
+	@echo "Helper installé : plus de mot de passe pour start/stop/install des SGBD."
+
 install:
 	go mod download
 	cd frontend && npm install
@@ -62,7 +80,7 @@ test:
 # --- Manager : build l'app desktop Wails ---
 manager:
 	@echo "Building socAdmin Manager ($(GIT_VERSION))..."
-	cd manager && wails build -ldflags "-X main.version=$(GIT_VERSION)"
+	cd manager && wails build $(WAILS_TAGS) -ldflags "-X main.version=$(GIT_VERSION)"
 	@echo "Manager built → manager/build/bin/"
 
 manager-dev:
@@ -110,4 +128,4 @@ push:
 	git commit -m "$(m)"
 	git push
 
-.PHONY: all start stop reload build install check test clean status push manager manager-dev package-macos package-windows package-linux package-all
+.PHONY: all start stop reload build install install-helper check test clean status push manager manager-dev package-macos package-windows package-linux package-all

@@ -134,7 +134,9 @@ Comment=Database administration made simple
 Terminal=false
 DESKTOP
 
-ARCH_ARCH="x86_64"
+# Arch names the architecture after uname -m (x86_64, aarch64): the arm64 CI
+# runner must not label its package x86_64, or it overwrites the x86 one in the release.
+ARCH_ARCH="$(uname -m)"
 PKG_SIZE=$(du -sb "$ARCHDIR/usr" | cut -f1)
 BUILD_DATE=$(date +%s)
 
