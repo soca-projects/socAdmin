@@ -798,3 +798,7 @@ func (a *App) setupMySQLAfterInstall() string {
 func repairMongoFCV(_ *App) error {
 	return fmt.Errorf("automatic MongoDB repair is not yet supported on Windows")
 }
+
+// ownsServicePortOS reports whether the local server answers on port. Not
+// checked on this platform yet: an open port counts as the service.
+func ownsServicePortOS(_ string, _ int) bool { return true }

@@ -625,6 +625,7 @@ function DatabasesTab({
   const [uninstallingServices, setUninstallingServices] = useState<Set<string>>(new Set());
   const [confirmUninstall, setConfirmUninstall] = useState<string | null>(null);
   const [serviceError, setServiceError] = useState("");
+  const [serviceInfo, setServiceInfo] = useState("");
   const [editingPort, setEditingPort] = useState<string | null>(null);
   const [portInput, setPortInput] = useState("");
   const [canInstall, setCanInstall] = useState(false);
@@ -670,7 +671,9 @@ function DatabasesTab({
       const svc = ["MySQL", "PostgreSQL", "MongoDB"].find((n) => msg.includes(n)) || "";
       if (svc) setInstallProgress((p) => ({ ...p, [svc]: msg }));
     });
-    return () => { off1(); off2(); off3(); off4(); off5(); off6(); };
+    // e.g. the default port was taken, so the engine was installed on another one
+    const off7 = EventsOn("install:info", (msg: string) => setServiceInfo(msg));
+    return () => { off1(); off2(); off3(); off4(); off5(); off6(); off7(); };
   }, [onRefresh]);
 
   const installed = services.filter((svc) => svc.installed);
@@ -780,6 +783,15 @@ function DatabasesTab({
           message={serviceError}
           onDismiss={() => setServiceError("")}
         />
+      )}
+
+      {serviceInfo && (
+        <div className="flex items-start justify-between gap-3 rounded-xl border border-amber-subtle bg-amber-subtle/30 px-5 py-4 text-sm">
+          <p className="whitespace-pre-line">{serviceInfo}</p>
+          <button onClick={() => setServiceInfo("")} className="shrink-0 opacity-60 hover:opacity-100" aria-label="Dismiss">
+            ✕
+          </button>
+        </div>
       )}
 
       {!canInstall && sysInfo.os === "darwin" && (

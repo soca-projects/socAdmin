@@ -692,3 +692,7 @@ func detectOldMongoFCV() string {
 	}
 	return ""
 }
+
+// ownsServicePortOS reports whether the local server answers on port. Not
+// checked on this platform yet: an open port counts as the service.
+func ownsServicePortOS(_ string, _ int) bool { return true }

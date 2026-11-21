@@ -8,25 +8,74 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 )
 
+func init() {
+	restoreVSCodeSnapEnv()
+
+	// WebKitGTK's DMA-BUF renderer leaves the window blank or white on many
+	// setups (virtual machines, NVIDIA, some Wayland sessions). Turn it off
+	// unless the user chose otherwise. Must run before WebKit is loaded.
+	if os.Getenv("WEBKIT_DISABLE_DMABUF_RENDERER") == "" {
+		os.Setenv("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
+	}
+}
+
+// restoreVSCodeSnapEnv undoes what the VS Code snap injects into its terminal
+// (GSETTINGS_SCHEMA_DIR, GTK_PATH, GIO_MODULE_DIR... pointing into the snap).
+// GTK started with those reads the snap's outdated GNOME schemas and aborts in
+// gtk_init, so `make start` from a VS Code terminal crashed. The snap keeps
+// each original value in <NAME>_VSCODE_SNAP_ORIG (empty = it was unset).
+func restoreVSCodeSnapEnv() {
+	const suffix = "_VSCODE_SNAP_ORIG"
+	for _, kv := range os.Environ() {
+		key, orig, ok := strings.Cut(kv, "=")
+		if !ok || !strings.HasSuffix(key, suffix) {
+			continue
+		}
+		name := strings.TrimSuffix(key, suffix)
+		if orig == "" {
+			os.Unsetenv(name)
+		} else {
+			os.Setenv(name, orig)
+		}
+		os.Unsetenv(key)
+	}
+}
+
 func configureCmdOS(_ *exec.Cmd) {}
 
 func postInstallOS(_ *App, _ string) string { return "" }
 
-var extraSearchPaths = []string{
-	"/usr/bin",
-	"/usr/sbin",
-	"/usr/lib/postgresql/17/bin",
-	"/usr/lib/postgresql/16/bin",
-	"/usr/lib/postgresql/15/bin",
-	"/usr/lib/postgresql/14/bin",
-	"/usr/lib/mysql/bin",
-	"/usr/local/bin",
-	"/snap/bin",
+var extraSearchPaths = linuxSearchPaths()
+
+func linuxSearchPaths() []string {
+	paths := []string{"/usr/bin", "/usr/sbin"}
+	paths = append(paths, postgresVersionDirs("/usr/lib/postgresql/*/bin")...)
+	return append(paths, "/usr/lib/mysql/bin", "/usr/local/bin", "/snap/bin")
+}
+
+// postgresVersionDirs expands a pattern whose * is a PostgreSQL major
+// version (Debian/Ubuntu keep one folder per version) and returns the
+// matches newest first, so any version works, not only a hardcoded list.
+func postgresVersionDirs(pattern string) []string {
+	dirs, _ := filepath.Glob(pattern)
+	version := func(p string) int {
+		parts := strings.Split(p, "/")
+		for i, part := range parts {
+			if part == "postgresql" && i+1 < len(parts) {
+				v, _ := strconv.Atoi(parts[i+1])
+				return v
+			}
+		}
+		return 0
+	}
+	sort.Slice(dirs, func(i, j int) bool { return version(dirs[i]) > version(dirs[j]) })
+	return dirs
 }
 
 func binaryName() string { return "socadmin" }
@@ -42,10 +91,13 @@ func findPIDOnPortOS(port int) int {
 			return pid
 		}
 	}
-	out, err = exec.Command("fuser", fmt.Sprintf("%d/tcp", port)).CombinedOutput()
+	// fuser prints "8080/tcp:" on stderr and the PIDs on stdout: read stdout only.
+	out, err = exec.Command("fuser", fmt.Sprintf("%d/tcp", port)).Output()
 	if err == nil {
-		pid, _ := strconv.Atoi(strings.TrimSpace(string(out)))
-		return pid
+		if fields := strings.Fields(string(out)); len(fields) > 0 {
+			pid, _ := strconv.Atoi(fields[0])
+			return pid
+		}
 	}
 	return 0
 }
@@ -103,24 +155,71 @@ func findFullPath(name string) string {
 	return name
 }
 
-func runHelper(command string) error {
+// devHelperPath finds build/linux/soca-helper in the source tree, for a
+// Manager run from the repo (make start) where the package is not installed.
+func devHelperPath() string {
+	execPath, _ := os.Executable()
+	roots := []string{
+		detectProjectDir(),
+		filepath.Join(filepath.Dir(execPath), "..", "..", ".."), // manager/build/bin → repo root
+	}
+	for _, root := range roots {
+		if root == "" {
+			continue
+		}
+		p := filepath.Join(root, "build", "linux", "soca-helper")
+		if _, err := os.Stat(p); err == nil {
+			abs, _ := filepath.Abs(p)
+			return abs
+		}
+	}
+	return ""
+}
+
+func runHelper(command string, args ...string) error {
 	if _, err := os.Stat(helperPath); err != nil {
-		return fmt.Errorf("soca-helper not found at %s — reinstall the package", helperPath)
+		// Dev mode: no sudoers rule covers the repo copy, so pkexec asks for
+		// the admin password. bash runs it since git keeps it non-executable.
+		dev := devHelperPath()
+		if dev == "" {
+			return fmt.Errorf("soca-helper not found at %s — reinstall the package", helperPath)
+		}
+		log.Printf("[helper] package helper missing, using %s", dev)
+		out, err := exec.Command(findFullPath("pkexec"), append([]string{"/bin/bash", dev, command}, args...)...).CombinedOutput()
+		if err != nil {
+			log.Printf("[helper] %s %v failed: %s", command, args, strings.TrimSpace(string(out)))
+			return fmt.Errorf("soca-helper %s failed: %s", command, strings.TrimSpace(string(out)))
+		}
+		log.Printf("[helper] %s %v ok: %s", command, args, lastLines(string(out), 5))
+		return nil
 	}
 
 	sudoBin := findFullPath("sudo")
-	out, err := exec.Command(sudoBin, "-n", helperPath, command).CombinedOutput()
+	out, err := exec.Command(sudoBin, append([]string{"-n", helperPath, command}, args...)...).CombinedOutput()
 	if err == nil {
+		log.Printf("[helper] %s %v ok: %s", command, args, lastLines(string(out), 5))
 		return nil
 	}
 	log.Printf("[helper] sudo -n failed: %s", strings.TrimSpace(string(out)))
 
 	pkexecBin := findFullPath("pkexec")
-	out, err = exec.Command(pkexecBin, helperPath, command).CombinedOutput()
+	out, err = exec.Command(pkexecBin, append([]string{helperPath, command}, args...)...).CombinedOutput()
 	if err != nil {
+		log.Printf("[helper] %s %v failed: %s", command, args, strings.TrimSpace(string(out)))
 		return fmt.Errorf("%s", strings.TrimSpace(string(out)))
 	}
+	log.Printf("[helper] %s %v ok (pkexec): %s", command, args, lastLines(string(out), 5))
 	return nil
+}
+
+// lastLines keeps the end of a command's output for the log: apt prints
+// hundreds of progress lines, the outcome is at the bottom.
+func lastLines(out string, n int) string {
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, " | ")
 }
 
 // ─── Install / Uninstall ────────────────────────────────────────
@@ -128,16 +227,84 @@ func runHelper(command string) error {
 func installServiceOS(a *App, name string) error {
 	a.emitEvent("install:progress", fmt.Sprintf("Installing %s...", name))
 
+	// The server is not installed yet, so anything answering on its port is
+	// another program (often a Docker container): install on a free port
+	// instead of letting the package start, crash on "address in use", loop.
+	port := a.servicePort(name)
+	target := port
+	if isPortOpen(port) {
+		target = findFreePort(port + 1)
+		if target == 0 {
+			return fmt.Errorf("port %d is used by another program and no free port was found after it", port)
+		}
+		a.emitEvent("install:progress", fmt.Sprintf("Port %d is already used by another program: %s will use port %d", port, name, target))
+	}
+	portArg := strconv.Itoa(target)
+
 	switch name {
 	case "MySQL":
-		return runHelper("install-mysql")
+		if target != port {
+			// Before installing, so the package's own first start uses it.
+			if err := runHelper("set-port-mysql", portArg); err != nil {
+				return err
+			}
+		}
+		if err := runHelper("install-mysql"); err != nil {
+			return err
+		}
 	case "PostgreSQL":
-		return runHelper("install-postgresql")
+		if err := runHelper("install-postgresql"); err != nil {
+			return err
+		}
+		// Debian/Ubuntu create the cluster on a port of their own choosing.
+		if clusterPort := debianPostgresPort(); clusterPort > 0 && clusterPort != port {
+			target = clusterPort
+		} else if target != port {
+			if err := runHelper("set-port-postgresql", portArg); err != nil {
+				return err
+			}
+			runHelper("start-postgresql")
+		}
 	case "MongoDB":
-		return runHelper("install-mongodb")
+		if err := runHelper("install-mongodb"); err != nil {
+			return err
+		}
+		if target != port {
+			if err := runHelper("set-port-mongodb", portArg); err != nil {
+				return err
+			}
+		}
 	default:
 		return fmt.Errorf("unknown service: %s", name)
 	}
+
+	if target != port {
+		a.setServicePort(name, target)
+		a.emitEvent("install:info", fmt.Sprintf("Port %d was already used by another program, so %s was installed on port %d.", port, name, target))
+	}
+	return nil
+}
+
+// debianPostgresPort reads the port of the newest "main" cluster from
+// pg_lsclusters (Debian/Ubuntu), or 0 when it is not available.
+func debianPostgresPort() int {
+	out, err := exec.Command("pg_lsclusters", "-h").Output()
+	if err != nil {
+		return 0
+	}
+	bestVer, bestPort := -1, 0
+	for _, line := range strings.Split(string(out), "\n") {
+		f := strings.Fields(line)
+		if len(f) < 3 || f[1] != "main" {
+			continue
+		}
+		ver, _ := strconv.Atoi(f[0])
+		p, err := strconv.Atoi(f[2])
+		if err == nil && ver > bestVer {
+			bestVer, bestPort = ver, p
+		}
+	}
+	return bestPort
 }
 
 func uninstallServiceOS(a *App, name string) error {
@@ -201,8 +368,7 @@ func (a *App) startMySQLLinux() error {
 }
 
 func (a *App) stopMySQLLinux() error {
-	runHelper("stop-mysql")
-	if a.waitForPortClosedTimeout(a.mysqlPort, 10*time.Second) {
+	if a.stopViaHelper("MySQL", "stop-mysql") {
 		return nil
 	}
 	if path := findBin("mysqladmin"); path != "" {
@@ -217,13 +383,17 @@ func (a *App) stopMySQLLinux() error {
 // ─── PostgreSQL ──────────────────────────────────────────────────
 
 func (a *App) startPostgresLinux() error {
-	if err := runHelper("start-postgresql"); err == nil {
+	helperErr := runHelper("start-postgresql")
+	if helperErr == nil {
 		return nil
 	}
+	log.Printf("[service] start-postgresql via helper failed: %v", helperErr)
 	if path := findBin("pg_ctl"); path != "" {
 		dataDir := a.findPgDataDirLinux()
 		if dataDir == "" {
-			return fmt.Errorf("PostgreSQL data directory not found")
+			// System clusters (/var/lib/postgresql/N/main) are only readable by
+			// the postgres user: the real cause is the helper, so report it.
+			return helperErr
 		}
 		out, err := exec.Command(path, "start", "-D", dataDir, "-o", fmt.Sprintf("-p %d", a.pgPort), "-l", filepath.Join(a.configDir, "pg.log")).CombinedOutput()
 		if err != nil {
@@ -235,8 +405,7 @@ func (a *App) startPostgresLinux() error {
 }
 
 func (a *App) stopPostgresLinux() error {
-	runHelper("stop-postgresql")
-	if a.waitForPortClosedTimeout(a.pgPort, 10*time.Second) {
+	if a.stopViaHelper("PostgreSQL", "stop-postgresql") {
 		return nil
 	}
 	if path := findBin("pg_ctl"); path != "" {
@@ -252,13 +421,7 @@ func (a *App) stopPostgresLinux() error {
 }
 
 func (a *App) findPgDataDirLinux() string {
-	candidates := []string{
-		"/var/lib/postgresql/17/main",
-		"/var/lib/postgresql/16/main",
-		"/var/lib/postgresql/15/main",
-		"/var/lib/postgresql/14/main",
-		"/var/lib/pgsql/data",
-	}
+	candidates := append(postgresVersionDirs("/var/lib/postgresql/*/main"), "/var/lib/pgsql/data")
 	for _, c := range candidates {
 		if _, err := os.Stat(filepath.Join(c, "PG_VERSION")); err == nil {
 			return c
@@ -287,8 +450,7 @@ func (a *App) startMongoLinux() error {
 }
 
 func (a *App) stopMongoLinux() error {
-	runHelper("stop-mongod")
-	if a.waitForPortClosedTimeout(a.mongoPort, 10*time.Second) {
+	if a.stopViaHelper("MongoDB", "stop-mongod") {
 		return nil
 	}
 	if path := findBin("mongod"); path != "" {
@@ -333,6 +495,58 @@ func (a *App) killOnPort(port int, name string) error {
 		return nil
 	}
 	return fmt.Errorf("could not stop %s", name)
+}
+
+// ownsServicePortOS reports whether the local server is what answers on port,
+// rather than another program such as a Docker container publishing the same
+// port. A port held by another user's process hides its PID from us, so the
+// systemd unit state decides; a server we started ourselves is matched by name.
+func ownsServicePortOS(name string, port int) bool {
+	var units, procs []string
+	switch name {
+	case "MySQL":
+		units, procs = []string{"mysql", "mysqld", "mariadb"}, []string{"mysqld", "mariadbd"}
+	case "PostgreSQL":
+		units, procs = []string{"postgresql@*"}, []string{"postgres"}
+	case "MongoDB":
+		units, procs = []string{"mongod"}, []string{"mongod"}
+	default:
+		return true
+	}
+	if _, err := exec.LookPath("systemctl"); err != nil {
+		return true // no systemd to ask: keep the old port-only behaviour
+	}
+	for _, u := range units {
+		if exec.Command("systemctl", "is-active", "--quiet", u).Run() == nil {
+			return true
+		}
+	}
+	if pid := findPIDOnPortOS(port); pid > 0 {
+		comm, _ := os.ReadFile(fmt.Sprintf("/proc/%d/comm", pid))
+		for _, p := range procs {
+			if strings.TrimSpace(string(comm)) == p {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// stopViaHelper stops a systemd-managed server. Once the unit is down the
+// stop succeeded, even if another program (Docker...) still holds the port.
+func (a *App) stopViaHelper(name, command string) bool {
+	if err := runHelper(command); err != nil {
+		log.Printf("[service] %s via helper failed: %v", command, err)
+		return false
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if !isPortOpen(a.servicePort(name)) || !ownsServicePortOS(name, a.servicePort(name)) {
+			return true
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	return false
 }
 
 func repairMongoFCV(_ *App) error {

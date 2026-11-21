@@ -4,8 +4,10 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -75,7 +77,13 @@ func init() {
 
 func initDebugLog() {
 	home, _ := os.UserHomeDir()
+	// init() runs before NewApp creates ~/.socadmin: without this the log is
+	// silently lost on a first launch.
+	os.MkdirAll(filepath.Join(home, ".socadmin"), 0755)
 	logPath := filepath.Join(home, ".socadmin", "manager-debug.log")
+	// Keep the previous session's log: relaunching after a failure must not
+	// erase the trace of it.
+	os.Rename(logPath, logPath+".old")
 	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
 	if err != nil {
 		return
@@ -214,7 +222,19 @@ func (a *App) StartServer() ServerStatus {
 	}
 
 	if isPortOpen(a.port) {
+		// Only an already running socAdmin counts: another program on the
+		// port (a web server, a Docker container) must not be shown as
+		// "started" nor opened in the browser.
+		if !isSocAdminOn(a.port) {
+			msg := fmt.Sprintf("Port %d is already used by another program.", a.port)
+			if free := findFreePort(a.port + 1); free > 0 {
+				msg += fmt.Sprintf("\nChange the socAdmin port in the settings, for example to %d.", free)
+			}
+			a.emitError(msg)
+			return ServerStatus{Running: false, Port: a.port}
+		}
 		pid := findPIDOnPort(a.port)
+		updateTrayServerState(true)
 		return ServerStatus{Running: true, Port: a.port, PID: pid, URL: fmt.Sprintf("http://localhost:%d", a.port)}
 	}
 
@@ -243,13 +263,19 @@ func (a *App) StartServer() ServerStatus {
 
 	a.serverProc = cmd.Process
 	a.startedAt = time.Now()
+	updateTrayStarting()
 
-	go a.waitForPort(a.port, "server:started", func() {
-		updateTrayServerState(true)
-		if a.openOnStart {
-			a.openBrowserInternal()
+	go func() {
+		ready := a.waitForPort(a.port, "server:started", func() {
+			updateTrayServerState(true)
+			if a.openOnStart {
+				a.openBrowserInternal()
+			}
+		})
+		if !ready {
+			updateTrayServerState(false)
 		}
-	})
+	}()
 
 	return a.serverStatusLocked()
 }
@@ -304,9 +330,11 @@ func (a *App) serverStatusLocked() ServerStatus {
 
 func (a *App) GetAllServices() []ServiceStatus {
 	return []ServiceStatus{
-		a.detectService("MySQL", a.mysqlPort, []string{"mysqld", "mysql.server", "mysql"}, []string{"--version"}),
-		a.detectService("PostgreSQL", a.pgPort, []string{"postgres", "pg_isready", "psql"}, []string{"--version"}),
-		a.detectService("MongoDB", a.mongoPort, []string{"mongod", "mongosh"}, []string{"--version"}),
+		// Server binaries only: a client (mysql, psql, pg_isready, mongosh) on
+		// its own does not make the database installed on this machine.
+		a.detectService("MySQL", a.mysqlPort, []string{"mysqld", "mariadbd", "mysql.server"}, []string{"--version"}),
+		a.detectService("PostgreSQL", a.pgPort, []string{"postgres"}, []string{"--version"}),
+		a.detectService("MongoDB", a.mongoPort, []string{"mongod"}, []string{"--version"}),
 	}
 }
 
@@ -323,7 +351,9 @@ func (a *App) detectService(name string, port int, binaries []string, versionArg
 		}
 	}
 
-	s.Running = isPortOpen(port)
+	// The port alone says nothing about who answers (a Docker container, for
+	// one): the platform confirms the local server is the one listening.
+	s.Running = s.Installed && isPortOpen(port) && ownsServicePortOS(name, port)
 	if s.Running {
 		s.PID = findPIDOnPort(port)
 	}
@@ -333,6 +363,10 @@ func (a *App) detectService(name string, port int, binaries []string, versionArg
 
 func (a *App) StartService(name string) {
 	go func() {
+		if port := a.servicePort(name); isPortOpen(port) && !ownsServicePortOS(name, port) {
+			a.emitError(fmt.Sprintf("Port %d is already used by another program (a Docker container, for example).\nStop it, or give %s another port in the settings.", port, name))
+			return
+		}
 		err := startServiceOS(a, name)
 		if err != nil {
 			log.Printf("[service] Failed to start %s: %v", name, err)
@@ -524,12 +558,24 @@ func (a *App) UninstallService(name string) {
 			a.waitForPortClosed(port)
 		}
 
+		log.Printf("[uninstall] %s: starting", name)
 		a.emitEvent("uninstall:progress", fmt.Sprintf("Uninstalling %s...", name))
 		err := uninstallServiceOS(a, name)
 		if err != nil {
+			log.Printf("[uninstall] %s failed: %v", name, err)
 			a.emitError(fmt.Sprintf("Failed to uninstall %s: %v", name, err))
 			return
 		}
+		// A package manager can report success while the server stays (only a
+		// metapackage removed): trust what is on disk, not the exit code.
+		for _, s := range a.GetAllServices() {
+			if s.Name == name && s.Installed {
+				log.Printf("[uninstall] %s: still installed at %s", name, s.Path)
+				a.emitError(fmt.Sprintf("Failed to uninstall %s: it is still installed (%s)", name, s.Path))
+				return
+			}
+		}
+		log.Printf("[uninstall] %s: done", name)
 		a.emitEvent("uninstall:done", name)
 	}()
 }
@@ -705,7 +751,7 @@ func findPIDOnPort(port int) int {
 	return findPIDOnPortOS(port)
 }
 
-func (a *App) waitForPort(port int, event string, onReady func()) {
+func (a *App) waitForPort(port int, event string, onReady func()) bool {
 	for i := 0; i < 30; i++ {
 		conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 200*time.Millisecond)
 		if err == nil {
@@ -714,11 +760,12 @@ func (a *App) waitForPort(port int, event string, onReady func()) {
 			if onReady != nil {
 				onReady()
 			}
-			return
+			return true
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
 	a.emitError(fmt.Sprintf("Port %d not reachable after 6s", port))
+	return false
 }
 
 func (a *App) waitForPortClosed(port int) {
@@ -773,6 +820,36 @@ func (a *App) emitEvent(event string, data interface{}) {
 	if a.ctx != nil {
 		wailsRuntime.EventsEmit(a.ctx, event, data)
 	}
+}
+
+// findFreePort returns the first port from start on that nothing listens on
+// and that can be bound locally, or 0 after 100 tries.
+func findFreePort(start int) int {
+	for p := start; p < start+100 && p <= 65535; p++ {
+		if isPortOpen(p) {
+			continue
+		}
+		l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p))
+		if err != nil {
+			continue
+		}
+		l.Close()
+		return p
+	}
+	return 0
+}
+
+// isSocAdminOn reports whether a socAdmin server answers on port, through its
+// /-/health route.
+func isSocAdminOn(port int) bool {
+	client := http.Client{Timeout: time.Second}
+	resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/-/health", port))
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
+	return resp.StatusCode == http.StatusOK && strings.Contains(string(body), `"status":"ok"`)
 }
 
 func isPortOpen(port int) bool {
