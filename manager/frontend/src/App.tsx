@@ -55,6 +55,7 @@ function App() {
   const [sysInfo, setSysInfo] = useState<Record<string, string>>({});
   const [tab, setTab] = useState<Tab>("server");
   const [error, setError] = useState("");
+  const [serverInfo, setServerInfo] = useState("");
   const [loading, setLoading] = useState(false);
   const [appVersion, setAppVersion] = useState("");
 
@@ -103,6 +104,11 @@ function App() {
     });
     const off4 = EventsOn("service:started", () => refresh());
     const off5 = EventsOn("service:stopped", () => refresh());
+    // e.g. the socAdmin port was taken, so the server moved to a free one
+    const off6 = EventsOn("server:info", (msg: string) => {
+      setServerInfo(msg);
+      refresh();
+    });
 
     return () => {
       clearInterval(interval);
@@ -111,6 +117,7 @@ function App() {
       off3();
       off4();
       off5();
+      off6();
     };
   }, [refresh]);
 
@@ -259,6 +266,15 @@ function App() {
                   } : undefined
                 }
               />
+            )}
+
+            {serverInfo && (
+              <div className="mb-7 flex items-start justify-between gap-3 rounded-lg border border-amber-subtle bg-amber-subtle/30 px-4 py-3 text-[13px] leading-snug">
+                <p className="whitespace-pre-line">{serverInfo}</p>
+                <button onClick={() => setServerInfo("")} className="shrink-0 opacity-60 hover:opacity-100" aria-label="Dismiss">
+                  ✕
+                </button>
+              </div>
             )}
 
             {tab === "server" && (

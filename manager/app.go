@@ -225,17 +225,23 @@ func (a *App) StartServer() ServerStatus {
 		// Only an already running socAdmin counts: another program on the
 		// port (a web server, a Docker container) must not be shown as
 		// "started" nor opened in the browser.
-		if !isSocAdminOn(a.port) {
-			msg := fmt.Sprintf("Port %d is already used by another program.", a.port)
-			if free := findFreePort(a.port + 1); free > 0 {
-				msg += fmt.Sprintf("\nChange the socAdmin port in the settings, for example to %d.", free)
-			}
-			a.emitError(msg)
+		if isSocAdminOn(a.port) {
+			pid := findPIDOnPort(a.port)
+			updateTrayServerState(true)
+			return ServerStatus{Running: true, Port: a.port, PID: pid, URL: fmt.Sprintf("http://localhost:%d", a.port)}
+		}
+		// Another program holds the port (a web server, a Docker
+		// container): move socAdmin to a free port instead of failing, and
+		// keep it so the next start and the browser use the same one.
+		free := findFreePort(a.port + 1)
+		if free == 0 {
+			a.emitError(fmt.Sprintf("Port %d is already used by another program, and no free port was found after it.\nChange the socAdmin port in the settings.", a.port))
 			return ServerStatus{Running: false, Port: a.port}
 		}
-		pid := findPIDOnPort(a.port)
-		updateTrayServerState(true)
-		return ServerStatus{Running: true, Port: a.port, PID: pid, URL: fmt.Sprintf("http://localhost:%d", a.port)}
+		log.Printf("[server] port %d is used by another program, moving socAdmin to %d", a.port, free)
+		a.emitEvent("server:info", fmt.Sprintf("Port %d was already used by another program, so socAdmin now runs on port %d.", a.port, free))
+		a.port = free
+		a.saveConfig()
 	}
 
 	binPath := a.findBinary()
