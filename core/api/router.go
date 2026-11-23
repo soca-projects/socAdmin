@@ -233,14 +233,16 @@ func detectInstalledSGBD() []string {
 		return false
 	}
 
+	// Server binaries only: a client (mysql, psql, mongosh) stays after the
+	// server is uninstalled, and on its own the engine is not on this machine.
 	var installed []string
-	if findBin("mysql", "mysqld") {
+	if findBin("mysqld", "mariadbd") {
 		installed = append(installed, "mysql")
 	}
-	if findBin("psql", "postgres") {
+	if findBin("postgres") {
 		installed = append(installed, "postgresql")
 	}
-	if findBin("mongod", "mongosh") {
+	if findBin("mongod") {
 		installed = append(installed, "mongodb")
 	}
 
