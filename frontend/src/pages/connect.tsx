@@ -216,7 +216,7 @@ export default function ConnectPage({ onOpenAdmin }: Props = {}) {
             <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider mb-2">
               Pre-configured
             </p>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <div className="flex flex-col sm:flex-row gap-2">
               {preconfigured.map((pc) => (
                 <button
                   key={pc.type}
@@ -229,7 +229,7 @@ export default function ConnectPage({ onOpenAdmin }: Props = {}) {
                     setValue("password", "");
                     connectMutation.reset();
                   }}
-                  className={`flex items-center justify-center gap-2 px-3 py-2.5 rounded-md text-sm font-medium transition-colors border ${
+                  className={`flex flex-1 items-center justify-center gap-2 px-3 py-2.5 rounded-md text-sm font-medium whitespace-nowrap transition-colors border ${
                     selectedType === pc.type
                       ? "bg-primary text-primary-foreground border-primary"
                       : pc.type === "mysql" ? "border-db-mysql/30 bg-db-mysql/5 hover:bg-db-mysql/10 text-db-mysql" :
@@ -323,13 +323,13 @@ export default function ConnectPage({ onOpenAdmin }: Props = {}) {
           name="type"
           control={control}
           render={({ field }) => (
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <div className="flex flex-col sm:flex-row gap-2">
               {availableTypes.map((t) => (
                 <button
                   key={t}
                   type="button"
                   onClick={() => handleTypeChange(t, field.onChange)}
-                  className={`flex items-center justify-center gap-2 px-3 py-2.5 rounded-md text-sm font-medium transition-colors border ${
+                  className={`flex flex-1 items-center justify-center gap-2 px-3 py-2.5 rounded-md text-sm font-medium whitespace-nowrap transition-colors border ${
                     selectedType === t
                       ? "bg-primary text-primary-foreground border-primary"
                       : t === "mysql" ? "border-db-mysql/30 bg-db-mysql/5 hover:bg-db-mysql/10 text-db-mysql"
