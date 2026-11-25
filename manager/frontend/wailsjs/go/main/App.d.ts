@@ -4,6 +4,8 @@ import {main} from '../models';
 
 export function CanInstallServices():Promise<boolean>;
 
+export function CanResetDBPassword():Promise<boolean>;
+
 export function GetAllServices():Promise<Array<main.ServiceStatus>>;
 
 export function GetConfig():Promise<main.AppConfig>;
@@ -21,6 +23,8 @@ export function InstallService(arg1:string):Promise<void>;
 export function OpenBrowser():Promise<void>;
 
 export function RepairMongoDB():Promise<void>;
+
+export function ResetDBPassword(arg1:string,arg2:string):Promise<string>;
 
 export function SetAutoStart(arg1:boolean):Promise<void>;
 

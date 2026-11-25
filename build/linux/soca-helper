@@ -104,5 +104,57 @@ case "${1:-}" in
                 sed -i -E "s/^([[:space:]]*port:[[:space:]]*)[0-9]+/\1${port}/" /etc/mongod.conf ;;
         esac ;;
 
+    # Give a database account a password socAdmin can log in with: on Linux
+    # MySQL's root (auth_socket) and PostgreSQL's postgres (peer) only accept
+    # the matching system user. Works when the old password is forgotten,
+    # since root reaches both servers through their local socket.
+    # Usage: set-db-password-mysql <user>  |  set-db-password-postgresql <user> <port>
+    # The password is read from stdin, never from argv (visible in ps).
+    set-db-password-mysql|set-db-password-postgresql)
+        user="${2:-}"
+        if ! [[ "$user" =~ ^[A-Za-z_][A-Za-z0-9_]{0,31}$ ]]; then echo "Invalid user name: ${user}"; exit 1; fi
+        IFS= read -r password || true
+        # The user picks any password (even "root"): only an empty one is refused.
+        if [ -z "$password" ]; then echo "The password cannot be empty"; exit 1; fi
+        # SQL string literal: double the quotes (and, for MySQL, backslashes).
+        if [ "$1" = set-db-password-mysql ]; then
+            lit=${password//\\/\\\\}; lit=${lit//\'/\'\'}
+            systemctl is-active --quiet mysql || systemctl is-active --quiet mysqld || systemctl is-active --quiet mariadb \
+                || systemctl start mysql 2>/dev/null || systemctl start mysqld 2>/dev/null || systemctl start mariadb
+            # socAdmin connects over TCP: depending on name resolution MySQL
+            # sees it as localhost or 127.0.0.1, so both accounts exist.
+            mysql --protocol=socket -u root <<SQL
+CREATE USER IF NOT EXISTS '${user}'@'localhost' IDENTIFIED BY '${lit}';
+ALTER USER '${user}'@'localhost' IDENTIFIED BY '${lit}';
+GRANT ALL PRIVILEGES ON *.* TO '${user}'@'localhost' WITH GRANT OPTION;
+CREATE USER IF NOT EXISTS '${user}'@'127.0.0.1' IDENTIFIED BY '${lit}';
+ALTER USER '${user}'@'127.0.0.1' IDENTIFIED BY '${lit}';
+GRANT ALL PRIVILEGES ON *.* TO '${user}'@'127.0.0.1' WITH GRANT OPTION;
+FLUSH PRIVILEGES;
+SQL
+        else
+            port="${3:-5432}"
+            if ! [[ "$port" =~ ^[0-9]+$ ]]; then echo "Invalid port: ${port}"; exit 1; fi
+            lit=${password//\'/\'\'}
+            systemctl is-active --quiet postgresql || systemctl start postgresql
+            # Fedora's default pg_hba trusts "ident" on 127.0.0.1, which refuses
+            # passwords: switch those local lines to password authentication.
+            hba=/var/lib/pgsql/data/pg_hba.conf
+            if [ -f "$hba" ] && grep -qE '^host[[:space:]].*(127\.0\.0\.1/32|::1/128)[[:space:]]+ident' "$hba"; then
+                sed -i -E '/^host[[:space:]].*(127\.0\.0\.1\/32|::1\/128)/ s/ident$/scram-sha-256/' "$hba"
+                systemctl reload postgresql
+            fi
+            cd /
+            runuser -u postgres -- psql -q -p "$port" -v ON_ERROR_STOP=1 <<SQL
+DO \$\$ BEGIN
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '${user}') THEN
+    CREATE ROLE "${user}" LOGIN SUPERUSER;
+  END IF;
+END \$\$;
+ALTER ROLE "${user}" WITH LOGIN SUPERUSER PASSWORD '${lit}';
+SQL
+        fi
+        echo "Password set for ${user}" ;;
+
     *) echo "Unknown command: ${1:-}"; exit 1 ;;
 esac

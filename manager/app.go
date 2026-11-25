@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"io"
 	"log"
@@ -546,7 +547,8 @@ func (a *App) InstallService(name string) {
 		}
 		ensurePATH()
 		if info := postInstallOS(a, name); info != "" {
-			log.Printf("[install] %s: %s", name, info)
+			// info may hold a generated password: never write it to the log.
+			log.Printf("[install] %s: post-install done", name)
 			a.emitEvent("install:info", info)
 		}
 		a.emitEvent("install:done", name)
@@ -584,6 +586,52 @@ func (a *App) UninstallService(name string) {
 		log.Printf("[uninstall] %s: done", name)
 		a.emitEvent("uninstall:done", name)
 	}()
+}
+
+// dbAccountUser is the account the Manager creates in MySQL and PostgreSQL
+// for socAdmin, so the servers' own admin accounts stay untouched.
+const dbAccountUser = "socadmin"
+
+// ResetDBPassword sets a new password on the socadmin account of a database
+// (creating the account if needed). An empty password generates one. The
+// returned message gives the login to use in socAdmin.
+func (a *App) ResetDBPassword(name, password string) (string, error) {
+	if password == "" {
+		password = randomPassword()
+	}
+	if strings.ContainsAny(password, "\n\r\x00") {
+		return "", fmt.Errorf("the password cannot contain line breaks")
+	}
+	a.installMu.Lock()
+	defer a.installMu.Unlock()
+	log.Printf("[password] %s: resetting the %s password", name, dbAccountUser)
+	if err := resetDBPasswordOS(a, name, dbAccountUser, password); err != nil {
+		log.Printf("[password] %s failed: %v", name, err)
+		return "", err
+	}
+	log.Printf("[password] %s: done", name)
+	return dbAccountInfo(name, password), nil
+}
+
+func (a *App) CanResetDBPassword() bool {
+	return canResetDBPasswordOS()
+}
+
+func dbAccountInfo(name, password string) string {
+	return fmt.Sprintf("%s login for socAdmin:\nuser: %s\npassword: %s\nKeep it somewhere safe. If you lose it, use \"Reset password\" again.", name, dbAccountUser, password)
+}
+
+// randomPassword returns 16 characters without look-alikes (0/O, 1/l/I).
+func randomPassword() string {
+	const chars = "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return fmt.Sprintf("socadmin-%d", time.Now().UnixNano())
+	}
+	for i := range b {
+		b[i] = chars[int(b[i])%len(chars)]
+	}
+	return string(b)
 }
 
 func (a *App) CanInstallServices() bool {

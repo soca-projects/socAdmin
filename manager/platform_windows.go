@@ -802,3 +802,9 @@ func repairMongoFCV(_ *App) error {
 // ownsServicePortOS reports whether the local server answers on port. Not
 // checked on this platform yet: an open port counts as the service.
 func ownsServicePortOS(_ string, _ int) bool { return true }
+
+func resetDBPasswordOS(_ *App, _, _, _ string) error {
+	return fmt.Errorf("resetting a database password is not supported on this system yet")
+}
+
+func canResetDBPasswordOS() bool { return false }

@@ -6,6 +6,10 @@ export function CanInstallServices() {
   return window['go']['main']['App']['CanInstallServices']();
 }
 
+export function CanResetDBPassword() {
+  return window['go']['main']['App']['CanResetDBPassword']();
+}
+
 export function GetAllServices() {
   return window['go']['main']['App']['GetAllServices']();
 }
@@ -40,6 +44,10 @@ export function OpenBrowser() {
 
 export function RepairMongoDB() {
   return window['go']['main']['App']['RepairMongoDB']();
+}
+
+export function ResetDBPassword(arg1, arg2) {
+  return window['go']['main']['App']['ResetDBPassword'](arg1, arg2);
 }
 
 export function SetAutoStart(arg1) {

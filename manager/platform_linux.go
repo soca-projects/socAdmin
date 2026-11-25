@@ -49,7 +49,35 @@ func restoreVSCodeSnapEnv() {
 
 func configureCmdOS(_ *exec.Cmd) {}
 
-func postInstallOS(_ *App, _ string) string { return "" }
+// postInstallOS gives MySQL and PostgreSQL an account socAdmin can log in
+// with: their admin accounts (root, postgres) refuse passwords on Linux.
+func postInstallOS(a *App, name string) string {
+	if name != "MySQL" && name != "PostgreSQL" {
+		return ""
+	}
+	password := randomPassword()
+	if err := resetDBPasswordOS(a, name, dbAccountUser, password); err != nil {
+		log.Printf("[install] %s: could not create the %s account: %v", name, dbAccountUser, err)
+		return fmt.Sprintf("%s installed, but its login could not be created: use \"Reset password\" on %s.", name, name)
+	}
+	return dbAccountInfo(name, password)
+}
+
+// resetDBPasswordOS creates the account or sets its password through the
+// helper, which reaches the server as root over its local socket: it works
+// with the old password forgotten.
+func resetDBPasswordOS(a *App, name, user, password string) error {
+	switch name {
+	case "MySQL":
+		return runHelperInput(password, "set-db-password-mysql", user)
+	case "PostgreSQL":
+		return runHelperInput(password, "set-db-password-postgresql", user, strconv.Itoa(a.pgPort))
+	default:
+		return fmt.Errorf("%s has no password to reset", name)
+	}
+}
+
+func canResetDBPasswordOS() bool { return true }
 
 var extraSearchPaths = linuxSearchPaths()
 
@@ -177,6 +205,19 @@ func devHelperPath() string {
 }
 
 func runHelper(command string, args ...string) error {
+	return runHelperInput("", command, args...)
+}
+
+// runHelperInput runs the helper with input on its stdin: secrets go there,
+// never in argv where any user can read them with ps.
+func runHelperInput(input string, command string, args ...string) error {
+	helperCmd := func(name string, argv ...string) *exec.Cmd {
+		c := exec.Command(name, argv...)
+		if input != "" {
+			c.Stdin = strings.NewReader(input + "\n")
+		}
+		return c
+	}
 	if _, err := os.Stat(helperPath); err != nil {
 		// Dev mode: no sudoers rule covers the repo copy, so pkexec asks for
 		// the admin password. bash runs it since git keeps it non-executable.
@@ -185,7 +226,7 @@ func runHelper(command string, args ...string) error {
 			return fmt.Errorf("soca-helper not found at %s — reinstall the package", helperPath)
 		}
 		log.Printf("[helper] package helper missing, using %s", dev)
-		out, err := exec.Command(findFullPath("pkexec"), append([]string{"/bin/bash", dev, command}, args...)...).CombinedOutput()
+		out, err := helperCmd(findFullPath("pkexec"), append([]string{"/bin/bash", dev, command}, args...)...).CombinedOutput()
 		if err != nil {
 			log.Printf("[helper] %s %v failed: %s", command, args, strings.TrimSpace(string(out)))
 			return fmt.Errorf("soca-helper %s failed: %s", command, strings.TrimSpace(string(out)))
@@ -195,7 +236,7 @@ func runHelper(command string, args ...string) error {
 	}
 
 	sudoBin := findFullPath("sudo")
-	out, err := exec.Command(sudoBin, append([]string{"-n", helperPath, command}, args...)...).CombinedOutput()
+	out, err := helperCmd(sudoBin, append([]string{"-n", helperPath, command}, args...)...).CombinedOutput()
 	if err == nil {
 		log.Printf("[helper] %s %v ok: %s", command, args, lastLines(string(out), 5))
 		return nil
@@ -203,7 +244,7 @@ func runHelper(command string, args ...string) error {
 	log.Printf("[helper] sudo -n failed: %s", strings.TrimSpace(string(out)))
 
 	pkexecBin := findFullPath("pkexec")
-	out, err = exec.Command(pkexecBin, append([]string{helperPath, command}, args...)...).CombinedOutput()
+	out, err = helperCmd(pkexecBin, append([]string{helperPath, command}, args...)...).CombinedOutput()
 	if err != nil {
 		log.Printf("[helper] %s %v failed: %s", command, args, strings.TrimSpace(string(out)))
 		return fmt.Errorf("%s", strings.TrimSpace(string(out)))

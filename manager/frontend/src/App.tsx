@@ -25,6 +25,8 @@ import {
   GetLogs,
   GetVersion,
   RepairMongoDB,
+  ResetDBPassword,
+  CanResetDBPassword,
 } from "../wailsjs/go/main/App";
 import { EventsOn } from "../wailsjs/runtime/runtime";
 import { main } from "../wailsjs/go/models";
@@ -647,6 +649,11 @@ function DatabasesTab({
   const [canInstall, setCanInstall] = useState(false);
   const [installProgress, setInstallProgress] = useState<Record<string, string>>({});
   const [confirmInstall, setConfirmInstall] = useState<string | null>(null);
+  const [canResetPassword, setCanResetPassword] = useState(false);
+  const [resetPasswordFor, setResetPasswordFor] = useState<string | null>(null);
+  const [newDBPassword, setNewDBPassword] = useState("");
+  const [resettingPassword, setResettingPassword] = useState(false);
+  const [resetPasswordError, setResetPasswordError] = useState("");
 
   const addLoading = (name: string) => setLoadingServices((s) => new Set(s).add(name));
   const removeLoading = (name: string) => setLoadingServices((s) => { const n = new Set(s); n.delete(name); return n; });
@@ -657,7 +664,31 @@ function DatabasesTab({
 
   useEffect(() => {
     CanInstallServices().then(setCanInstall);
+    CanResetDBPassword().then(setCanResetPassword);
   }, []);
+
+  const closeResetPassword = () => {
+    setResetPasswordFor(null);
+    setNewDBPassword("");
+    setResetPasswordError("");
+  };
+
+  // An empty field lets the Manager generate the password.
+  const handleResetPassword = async () => {
+    if (!resetPasswordFor) return;
+    setResettingPassword(true);
+    setResetPasswordError("");
+    try {
+      const msg = await ResetDBPassword(resetPasswordFor, newDBPassword);
+      closeResetPassword();
+      setServiceInfo(msg);
+      onRefresh();
+    } catch (err) {
+      setResetPasswordError(String(err));
+    } finally {
+      setResettingPassword(false);
+    }
+  };
 
   useEffect(() => {
     const off1 = EventsOn("install:done", (name: string) => {
@@ -803,7 +834,7 @@ function DatabasesTab({
 
       {serviceInfo && (
         <div className="flex items-start justify-between gap-3 rounded-xl border border-amber-subtle bg-amber-subtle/30 px-5 py-4 text-sm">
-          <p className="whitespace-pre-line">{serviceInfo}</p>
+          <p className="whitespace-pre-line select-text">{serviceInfo}</p>
           <button onClick={() => setServiceInfo("")} className="shrink-0 opacity-60 hover:opacity-100" aria-label="Dismiss">
             ✕
           </button>
@@ -945,6 +976,20 @@ function DatabasesTab({
                     >
                       {isLoading ? <Spinner /> : svc.running ? "Stop" : "Start"}
                     </button>
+                    {canResetPassword && svc.name !== "MongoDB" && (
+                      <button
+                        onClick={() => setResetPasswordFor(svc.name)}
+                        className="rounded-lg px-2.5 py-2 text-[12px] text-text-muted hover:text-text hover:bg-surface-hover transition-colors flex items-center justify-center"
+                        title={`Reset the ${svc.name} password`}
+                        aria-label={`Reset the ${svc.name} password`}
+                      >
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                          <circle cx="7.5" cy="15.5" r="5.5" />
+                          <path d="m21 2-9.6 9.6" />
+                          <path d="m15.5 7.5 3 3L22 7l-3-3" />
+                        </svg>
+                      </button>
+                    )}
                     {svc.source && svc.source !== "system" && svc.source !== "mamp" && !svc.running && (
                       <button
                         onClick={() => setConfirmUninstall(svc.name)}
@@ -1097,6 +1142,57 @@ function DatabasesTab({
                 className="rounded-lg bg-red-subtle px-4 py-2 text-[12px] font-medium text-red hover:bg-red-subtle/70 transition-colors"
               >
                 Uninstall
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Reset database password dialog */}
+      {resetPasswordFor && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-bg/80 backdrop-blur-[2px]"
+          style={{ padding: "var(--content-px)" }}
+        >
+          <div className="w-full max-w-sm rounded-xl border border-border bg-surface p-6 space-y-5 shadow-2xl shadow-black/40">
+            <div>
+              <h3 className="text-[14px] font-semibold">
+                Reset {resetPasswordFor} password
+              </h3>
+              <p className="mt-1.5 text-[12px] text-text-muted leading-relaxed">
+                Sets a new password for the <span className="font-mono">socadmin</span> account
+                (created if it does not exist yet). The old password is not needed.
+              </p>
+            </div>
+            <input
+              type="text"
+              value={newDBPassword}
+              onChange={(e) => setNewDBPassword(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && !resettingPassword && handleResetPassword()}
+              placeholder="Leave empty to generate one"
+              autoFocus
+              spellCheck={false}
+              autoComplete="off"
+              className="w-full rounded-lg border border-border bg-bg px-3 py-2 font-mono text-[13px] outline-none focus:border-brand"
+            />
+            {resetPasswordError && (
+              <p className="text-[12px] text-red">{resetPasswordError}</p>
+            )}
+            <div className="flex items-center justify-end gap-2">
+              <button
+                onClick={closeResetPassword}
+                disabled={resettingPassword}
+                className="rounded-lg px-4 py-2 text-[12px] font-medium text-text-secondary hover:bg-surface-hover transition-colors disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={handleResetPassword}
+                disabled={resettingPassword}
+                className="rounded-lg bg-brand-subtle px-4 py-2 text-[12px] font-medium text-brand hover:bg-brand-subtle/70 transition-colors disabled:opacity-50 flex items-center gap-2"
+              >
+                {resettingPassword && <Spinner />}
+                Reset password
               </button>
             </div>
           </div>
