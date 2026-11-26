@@ -80,12 +80,13 @@ func initDebugLog() {
 	home, _ := os.UserHomeDir()
 	// init() runs before NewApp creates ~/.socadmin: without this the log is
 	// silently lost on a first launch.
-	os.MkdirAll(filepath.Join(home, ".socadmin"), 0755)
+	restrictConfigDir(filepath.Join(home, ".socadmin"))
 	logPath := filepath.Join(home, ".socadmin", "manager-debug.log")
 	// Keep the previous session's log: relaunching after a failure must not
 	// erase the trace of it.
 	os.Rename(logPath, logPath+".old")
-	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	os.Chmod(logPath+".old", 0600)
+	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
 	if err != nil {
 		return
 	}
@@ -152,7 +153,7 @@ func ensurePATH() {
 func NewApp() *App {
 	home, _ := os.UserHomeDir()
 	configDir := filepath.Join(home, ".socadmin")
-	os.MkdirAll(configDir, 0755)
+	restrictConfigDir(configDir)
 
 	a := &App{
 		port:        8080,
@@ -964,7 +965,8 @@ func (a *App) saveConfig() {
 		"port=%d\nautoStart=%t\nopenOnStart=%t\nmysqlPort=%d\npgPort=%d\nmongoPort=%d\nprojectDir=%s\n",
 		a.port, a.autoStart, a.openOnStart, a.mysqlPort, a.pgPort, a.mongoPort, a.projectDir,
 	)
-	os.WriteFile(a.configPath(), []byte(content), 0644)
+	os.WriteFile(a.configPath(), []byte(content), 0600)
+	os.Chmod(a.configPath(), 0600)
 }
 
 func formatDuration(d time.Duration) string {
@@ -979,4 +981,13 @@ func formatDuration(d time.Duration) string {
 		return fmt.Sprintf("%dm %ds", m, s)
 	}
 	return fmt.Sprintf("%ds", s)
+}
+
+// restrictConfigDir creates ~/.socadmin for its owner only: it holds the
+// socAdmin accounts, saved connections and logs. Folders created by older
+// versions were readable by every account on the machine, so the mode is
+// fixed on existing ones too.
+func restrictConfigDir(dir string) {
+	os.MkdirAll(dir, 0700)
+	os.Chmod(dir, 0700)
 }

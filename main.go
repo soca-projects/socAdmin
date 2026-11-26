@@ -31,16 +31,21 @@ func main() {
 		if err := os.MkdirAll(dataDir, 0700); err != nil {
 			log.Fatalf("Failed to create data directory %s: %v", dataDir, err)
 		}
+		// MkdirAll keeps the mode of an existing folder: older versions left
+		// it readable by every account on the machine.
+		os.Chmod(dataDir, 0700)
 	}
 	dbPath := "socadmin.db"
 	if dataDir != "" {
 		dbPath = dataDir + "/socadmin.db"
 	}
 
+	restrictDBFiles(dbPath)
 	authRepo, err := auth.NewRepository(dbPath)
 	if err != nil {
 		log.Fatalf("Failed to initialize database: %v", err)
 	}
+	restrictDBFiles(dbPath)
 
 	if *resetEmail != "" {
 		if err := runPasswordReset(authRepo, *resetEmail); err != nil {
@@ -265,4 +270,13 @@ func main() {
 	}
 
 	log.Println("Server stopped gracefully")
+}
+
+// restrictDBFiles makes the database readable by its owner only: it holds the
+// accounts and the saved connections. SQLite creates the -wal and -shm files
+// with the mode of the database, so fixing the database first covers them.
+func restrictDBFiles(dbPath string) {
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		os.Chmod(dbPath+suffix, 0600)
+	}
 }
