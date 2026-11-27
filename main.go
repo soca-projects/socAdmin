@@ -79,10 +79,11 @@ func main() {
 	}
 
 	// Initialize AES-256 encryption key for DB credentials
-	encKey, err := authRepo.GetOrCreateEncryptionKey()
+	encKey, keySource, err := authRepo.LoadEncryptionKey(dbPath)
 	if err != nil {
 		log.Fatalf("Failed to initialize encryption key: %v", err)
 	}
+	log.Printf("Encryption key: %s", keySource)
 
 	// Initialize random API prefix (non-guessable URL)
 	apiPrefix, err := authRepo.GetOrCreateAPIPrefix()

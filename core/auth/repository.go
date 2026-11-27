@@ -114,29 +114,6 @@ func (r *Repository) GetOrCreateJWTSecret() ([]byte, error) {
 	return bytes, nil
 }
 
-// GetOrCreateEncryptionKey returns the AES-256 key from DB, generating one on first run.
-func (r *Repository) GetOrCreateEncryptionKey() ([]byte, error) {
-	var secret string
-	err := r.db.QueryRow("SELECT value FROM settings WHERE key = 'encryption_key'").Scan(&secret)
-	if err == nil {
-		return hex.DecodeString(secret)
-	}
-
-	// Generate a new 32-byte random key
-	bytes := make([]byte, 32)
-	if _, err := rand.Read(bytes); err != nil {
-		return nil, fmt.Errorf("failed to generate encryption key: %w", err)
-	}
-	secret = hex.EncodeToString(bytes)
-
-	_, err = r.db.Exec("INSERT INTO settings (key, value) VALUES ('encryption_key', ?)", secret)
-	if err != nil {
-		return nil, fmt.Errorf("failed to save encryption key: %w", err)
-	}
-
-	return bytes, nil
-}
-
 // GetOrCreateAPIPrefix returns a random URL prefix, generating one on first run.
 // This makes the API URL non-guessable (e.g. /a3f7b2c1/api/ instead of /api/).
 func (r *Repository) GetOrCreateAPIPrefix() (string, error) {
