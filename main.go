@@ -22,6 +22,9 @@ import (
 
 func main() {
 	resetEmail := flag.String("reset-password", "", "Reset the password of the user with this email (interactive). Does not start the server.")
+	passwordStdin := flag.Bool("password-stdin", false, "With -reset-password: read the new password from stdin, without prompts (for scripts and the Manager).")
+	listUsers := flag.Bool("list-users", false, "List the socAdmin accounts (email, role, creation date). Does not start the server.")
+	jsonOut := flag.Bool("json", false, "With -list-users: print JSON.")
 	flag.Parse()
 
 	// Data directory: all persistent files (socadmin.db, TLS certs, etc.)
@@ -46,6 +49,22 @@ func main() {
 		log.Fatalf("Failed to initialize database: %v", err)
 	}
 	restrictDBFiles(dbPath)
+
+	if *listUsers {
+		if err := runListUsers(authRepo, *jsonOut); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+
+	if *resetEmail != "" && *passwordStdin {
+		if err := runPasswordResetStdin(authRepo, *resetEmail); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 
 	if *resetEmail != "" {
 		if err := runPasswordReset(authRepo, *resetEmail); err != nil {
