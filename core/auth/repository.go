@@ -33,6 +33,9 @@ func NewRepository(dbPath string) (*Repository, error) {
 	db.Exec("ALTER TABLE login_attempts ADD COLUMN ip TEXT NOT NULL DEFAULT ''")
 	// Add revoked_at column to refresh_tokens (migration for existing DBs)
 	db.Exec("ALTER TABLE refresh_tokens ADD COLUMN revoked_at DATETIME")
+	// Unix time before which the user's access tokens are refused: a
+	// password change ends the sessions opened before it (migration).
+	db.Exec("ALTER TABLE users ADD COLUMN sessions_valid_after INTEGER NOT NULL DEFAULT 0")
 
 	return &Repository{db: db}, nil
 }
@@ -202,9 +205,20 @@ func (r *Repository) DeleteUser(id int64) error {
 }
 
 // UpdatePassword updates a user's bcrypt password hash.
+// It also ends the sessions opened before now: their access tokens are
+// refused from this second on (see SessionsValidAfter).
 func (r *Repository) UpdatePassword(userID int64, hashedPassword string) error {
-	_, err := r.db.Exec("UPDATE users SET password = ? WHERE id = ?", hashedPassword, userID)
+	_, err := r.db.Exec("UPDATE users SET password = ?, sessions_valid_after = ? WHERE id = ?",
+		hashedPassword, time.Now().Unix(), userID)
 	return err
+}
+
+// SessionsValidAfter returns the Unix time before which the user's access
+// tokens are refused. sql.ErrNoRows means the account no longer exists.
+func (r *Repository) SessionsValidAfter(userID int64) (int64, error) {
+	var t int64
+	err := r.db.QueryRow("SELECT sessions_valid_after FROM users WHERE id = ?", userID).Scan(&t)
+	return t, err
 }
 
 // RevokeAllRefreshTokens deletes every refresh token for a given user.

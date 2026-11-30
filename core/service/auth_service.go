@@ -266,6 +266,20 @@ func (s *AuthService) ChangePassword(userID int64, currentPassword, newPassword 
 	return nil
 }
 
+// IssueTokens gives a fresh token pair to the session that just changed its
+// own password: the change ends every session opened before it, this one
+// included otherwise.
+func (s *AuthService) IssueTokens(userID int64) (*auth.TokenPair, error) {
+	user, err := s.repo.FindByID(userID)
+	if err != nil {
+		return nil, err
+	}
+	if user == nil {
+		return nil, fmt.Errorf("user not found")
+	}
+	return s.generateTokenPair(user)
+}
+
 func (s *AuthService) GetUser(userID int64) (*auth.User, error) {
 	user, err := s.repo.FindByID(userID)
 	if err != nil {

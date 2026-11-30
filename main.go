@@ -91,6 +91,12 @@ func main() {
 		}
 	}
 	auth.InitJWTSecret(secret)
+	// Refuse access tokens issued before the account's last password change
+	// (or of a deleted account). Fails closed on a database error.
+	auth.SetSessionCheck(func(userID int64, issuedAt time.Time) bool {
+		validAfter, err := authRepo.SessionsValidAfter(userID)
+		return err == nil && issuedAt.Unix() >= validAfter
+	})
 
 	// Clean expired refresh tokens on startup
 	if err := authRepo.CleanExpiredTokens(); err != nil {
