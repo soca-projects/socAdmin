@@ -51,6 +51,8 @@ fi
 mkdir -p "$DEBDIR/usr/lib/soca-manager"
 cp "$SCRIPT_DIR/soca-helper" "$DEBDIR/usr/lib/soca-manager/soca-helper"
 chmod 755 "$DEBDIR/usr/lib/soca-manager/soca-helper"
+cp "$SCRIPT_DIR/soca-verify-user" "$DEBDIR/usr/lib/soca-manager/soca-verify-user"
+chmod 755 "$DEBDIR/usr/lib/soca-manager/soca-verify-user"
 
 mkdir -p "$DEBDIR/usr/share/polkit-1/actions"
 cp "$SCRIPT_DIR/com.socadmin.manager.policy" "$DEBDIR/usr/share/polkit-1/actions/"
@@ -115,6 +117,8 @@ fi
 mkdir -p "$ARCHDIR/usr/lib/soca-manager"
 cp "$SCRIPT_DIR/soca-helper" "$ARCHDIR/usr/lib/soca-manager/soca-helper"
 chmod 755 "$ARCHDIR/usr/lib/soca-manager/soca-helper"
+cp "$SCRIPT_DIR/soca-verify-user" "$ARCHDIR/usr/lib/soca-manager/soca-verify-user"
+chmod 755 "$ARCHDIR/usr/lib/soca-manager/soca-verify-user"
 
 mkdir -p "$ARCHDIR/usr/share/polkit-1/actions"
 cp "$SCRIPT_DIR/com.socadmin.manager.policy" "$ARCHDIR/usr/share/polkit-1/actions/"

@@ -702,3 +702,17 @@ func resetDBPasswordOS(_ *App, _, _, _ string) error {
 }
 
 func canResetDBPasswordOS() bool { return false }
+
+// verifyUserOS shows the system password dialog (administrator account).
+// The reason contains no quote, so it is safe inside the AppleScript string.
+func verifyUserOS(reason string) error {
+	script := fmt.Sprintf(`do shell script "true" with prompt "%s" with administrator privileges`, strings.ReplaceAll(reason, `"`, ""))
+	out, err := exec.Command("osascript", "-e", script).CombinedOutput()
+	if err == nil {
+		return nil
+	}
+	if strings.Contains(string(out), "-128") {
+		return fmt.Errorf("authentication cancelled")
+	}
+	return fmt.Errorf("authentication failed: %s", strings.TrimSpace(string(out)))
+}

@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log"
@@ -69,6 +70,11 @@ type App struct {
 	mysqlPort int
 	pgPort    int
 	mongoPort int
+
+	// The socAdmin accounts stay hidden until the computer password is
+	// given, then for accountsUnlockTTL.
+	accountsMu            sync.Mutex
+	accountsUnlockedUntil time.Time
 }
 
 func init() {
@@ -990,4 +996,108 @@ func formatDuration(d time.Duration) string {
 func restrictConfigDir(dir string) {
 	os.MkdirAll(dir, 0700)
 	os.Chmod(dir, 0700)
+}
+
+// ─── socAdmin accounts (behind the computer password) ──────────
+
+// accountsUnlockTTL is how long the accounts stay visible after the
+// computer password: long enough to look one up and reset it.
+const accountsUnlockTTL = 5 * time.Minute
+
+type Account struct {
+	Email     string `json:"email"`
+	Role      string `json:"role"`
+	CreatedAt string `json:"created_at"`
+}
+
+// UnlockAccounts asks the computer password (or Touch ID / Windows Hello)
+// through the system dialog. The accounts and their reset stay locked
+// otherwise, whatever the window does.
+func (a *App) UnlockAccounts() error {
+	if err := verifyUserOS("Soca Manager needs your computer password to manage the socAdmin accounts."); err != nil {
+		log.Printf("[accounts] unlock refused: %v", err)
+		return err
+	}
+	a.accountsMu.Lock()
+	a.accountsUnlockedUntil = time.Now().Add(accountsUnlockTTL)
+	a.accountsMu.Unlock()
+	log.Printf("[accounts] unlocked")
+	return nil
+}
+
+func (a *App) LockAccounts() {
+	a.accountsMu.Lock()
+	a.accountsUnlockedUntil = time.Time{}
+	a.accountsMu.Unlock()
+}
+
+func (a *App) checkAccountsUnlocked() error {
+	a.accountsMu.Lock()
+	defer a.accountsMu.Unlock()
+	if time.Now().After(a.accountsUnlockedUntil) {
+		return fmt.Errorf("locked: confirm your computer password first")
+	}
+	return nil
+}
+
+func (a *App) ListAccounts() ([]Account, error) {
+	if err := a.checkAccountsUnlocked(); err != nil {
+		return nil, err
+	}
+	out, err := a.runSocAdminCLI("", "--list-users", "--json")
+	if err != nil {
+		return nil, err
+	}
+	var accounts []Account
+	if err := json.Unmarshal(out, &accounts); err != nil {
+		return nil, fmt.Errorf("unexpected answer from socadmin: %v", err)
+	}
+	return accounts, nil
+}
+
+func (a *App) ResetAccountPassword(email, password string) error {
+	if err := a.checkAccountsUnlocked(); err != nil {
+		return err
+	}
+	if strings.ContainsAny(password, "\n\r\x00") {
+		return fmt.Errorf("the password cannot contain line breaks")
+	}
+	if _, err := a.runSocAdminCLI(password, "--reset-password", email, "--password-stdin"); err != nil {
+		log.Printf("[accounts] password reset for %s failed: %v", email, err)
+		return err
+	}
+	log.Printf("[accounts] password reset for %s", email)
+	return nil
+}
+
+// runSocAdminCLI runs the socadmin binary on the Manager's data folder and
+// returns its stdout. input, when set, goes to stdin (passwords never go in
+// argv, where any user sees them with ps).
+func (a *App) runSocAdminCLI(input string, args ...string) ([]byte, error) {
+	binPath := a.findBinary()
+	if binPath == "" {
+		return nil, fmt.Errorf("socAdmin binary not found")
+	}
+	cmd := exec.Command(binPath, args...)
+	if a.projectDir != "" {
+		cmd.Dir = a.projectDir
+	} else {
+		cmd.Dir = a.configDir
+	}
+	cmd.Env = append(os.Environ(), fmt.Sprintf("DATA_DIR=%s", a.configDir))
+	if input != "" {
+		cmd.Stdin = strings.NewReader(input + "\n")
+	}
+	configureCmdOS(cmd)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		msg := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(stderr.String()), "Error: "))
+		if msg == "" {
+			msg = err.Error()
+		}
+		return nil, fmt.Errorf("%s", msg)
+	}
+	return out, nil
 }

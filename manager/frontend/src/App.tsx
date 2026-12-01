@@ -27,6 +27,10 @@ import {
   RepairMongoDB,
   ResetDBPassword,
   CanResetDBPassword,
+  UnlockAccounts,
+  LockAccounts,
+  ListAccounts,
+  ResetAccountPassword,
 } from "../wailsjs/go/main/App";
 import { EventsOn } from "../wailsjs/runtime/runtime";
 import { main } from "../wailsjs/go/models";
@@ -1369,9 +1373,182 @@ function SettingsTab({
         </div>
       </section>
 
+      {/* socAdmin accounts, behind the computer password */}
+      <AccountsSection />
+
       {/* Logs */}
       <LogsSection />
     </div>
+  );
+}
+
+// Same duration as accountsUnlockTTL in app.go: the list hides itself when
+// the backend locks the accounts again.
+const ACCOUNTS_UNLOCK_MS = 5 * 60 * 1000;
+
+function AccountsSection() {
+  const [accounts, setAccounts] = useState<main.Account[] | null>(null);
+  const [unlocking, setUnlocking] = useState(false);
+  const [error, setError] = useState("");
+  const [resetFor, setResetFor] = useState<string | null>(null);
+  const [newPassword, setNewPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [done, setDone] = useState("");
+
+  // The typed password is shown only while typing it: any way out of the
+  // field (save, cancel, lock) clears it and hides it again.
+  const closeReset = () => {
+    setResetFor(null);
+    setNewPassword("");
+    setShowPassword(false);
+  };
+
+  const lock = () => {
+    LockAccounts();
+    setAccounts(null);
+    closeReset();
+    setDone("");
+  };
+
+  useEffect(() => {
+    if (!accounts) return;
+    const t = setTimeout(lock, ACCOUNTS_UNLOCK_MS);
+    return () => clearTimeout(t);
+  }, [accounts]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Leaving the settings tab locks the accounts again.
+  useEffect(() => () => { LockAccounts(); }, []);
+
+  const handleUnlock = async () => {
+    setUnlocking(true);
+    setError("");
+    try {
+      await UnlockAccounts();
+      setAccounts(await ListAccounts());
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setUnlocking(false);
+    }
+  };
+
+  const handleReset = async (email: string) => {
+    setSaving(true);
+    setError("");
+    try {
+      await ResetAccountPassword(email, newPassword);
+      setDone(`Password updated for ${email}. Its open sessions are signed out.`);
+      closeReset();
+    } catch (e) {
+      const msg = String(e);
+      if (msg.startsWith("locked")) lock();
+      setError(msg);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <section
+      className="rounded-xl border border-border bg-surface/60"
+      style={{ padding: "var(--card-p)" }}
+    >
+      <div className="flex items-center justify-between gap-4">
+        <div>
+          <h3 className="text-[13px] font-semibold">socAdmin Accounts</h3>
+          <p className="mt-1 text-[12px] text-text-muted">
+            Forgot your email or password? Your computer password is asked first.
+          </p>
+        </div>
+        {accounts ? (
+          <button
+            onClick={lock}
+            className="shrink-0 rounded-lg border border-border px-3 py-2 text-[12px] text-text-secondary hover:bg-surface-hover hover:text-text transition-colors"
+          >
+            Hide
+          </button>
+        ) : (
+          <button
+            onClick={handleUnlock}
+            disabled={unlocking}
+            className="shrink-0 rounded-lg border border-border px-3 py-2 text-[12px] text-text-secondary hover:bg-surface-hover hover:text-text transition-colors disabled:opacity-50 flex items-center gap-2"
+          >
+            {unlocking && <Spinner />}
+            Show accounts
+          </button>
+        )}
+      </div>
+
+      {error && <p className="mt-3 text-[12px] text-red">{error}</p>}
+      {done && <p className="mt-3 text-[12px] text-green">{done}</p>}
+
+      {accounts && accounts.length === 0 && (
+        <p className="mt-4 text-[12px] text-text-muted">
+          No account yet: the first one is created on the socAdmin page.
+        </p>
+      )}
+
+      {accounts && accounts.length > 0 && (
+        <ul className="mt-4 divide-y divide-border rounded-lg border border-border">
+          {accounts.map((acc) => (
+            <li key={acc.email} className="px-3.5 py-3">
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="truncate font-mono text-[13px] select-text">{acc.email}</p>
+                  <p className="mt-0.5 text-[11px] text-text-muted">
+                    {acc.role} · since {acc.created_at.slice(0, 10)}
+                  </p>
+                </div>
+                {resetFor !== acc.email && (
+                  <button
+                    onClick={() => { closeReset(); setResetFor(acc.email); setError(""); setDone(""); }}
+                    className="shrink-0 rounded-lg px-3 py-1.5 text-[12px] text-text-secondary hover:bg-surface-hover hover:text-text transition-colors"
+                  >
+                    Reset password
+                  </button>
+                )}
+              </div>
+              {resetFor === acc.email && (
+                <div className="mt-3 flex items-center gap-2">
+                  <input
+                    type={showPassword ? "text" : "password"}
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    onKeyDown={(e) => e.key === "Enter" && newPassword && !saving && handleReset(acc.email)}
+                    placeholder="New password"
+                    autoFocus
+                    autoComplete="new-password"
+                    className="min-w-0 flex-1 rounded-lg border border-border bg-bg px-3 py-2 font-mono text-[13px] outline-none focus:border-brand"
+                  />
+                  <button
+                    onClick={() => setShowPassword((v) => !v)}
+                    className="rounded-lg px-2.5 py-2 text-[12px] text-text-muted hover:text-text"
+                  >
+                    {showPassword ? "Hide" : "Show"}
+                  </button>
+                  <button
+                    onClick={closeReset}
+                    disabled={saving}
+                    className="rounded-lg px-3 py-2 text-[12px] text-text-secondary hover:bg-surface-hover transition-colors"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    onClick={() => handleReset(acc.email)}
+                    disabled={saving || !newPassword}
+                    className="rounded-lg bg-brand-subtle px-3 py-2 text-[12px] font-medium text-brand hover:bg-brand-subtle/70 transition-colors disabled:opacity-50 flex items-center gap-2"
+                  >
+                    {saving && <Spinner />}
+                    Save
+                  </button>
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }
 

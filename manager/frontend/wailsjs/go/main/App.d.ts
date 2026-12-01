@@ -20,9 +20,15 @@ export function GetVersion():Promise<string>;
 
 export function InstallService(arg1:string):Promise<void>;
 
+export function ListAccounts():Promise<Array<main.Account>>;
+
+export function LockAccounts():Promise<void>;
+
 export function OpenBrowser():Promise<void>;
 
 export function RepairMongoDB():Promise<void>;
+
+export function ResetAccountPassword(arg1:string,arg2:string):Promise<void>;
 
 export function ResetDBPassword(arg1:string,arg2:string):Promise<string>;
 
@@ -45,3 +51,5 @@ export function StopServer():Promise<main.ServerStatus>;
 export function StopService(arg1:string):Promise<void>;
 
 export function UninstallService(arg1:string):Promise<void>;
+
+export function UnlockAccounts():Promise<void>;

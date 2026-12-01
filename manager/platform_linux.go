@@ -2,10 +2,12 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -592,4 +594,32 @@ func (a *App) stopViaHelper(name, command string) bool {
 
 func repairMongoFCV(_ *App) error {
 	return fmt.Errorf("automatic MongoDB repair is not yet supported on Linux")
+}
+
+// verifyUserPath is a no-op program whose polkit action (auth_self) makes
+// pkexec ask the user's own password: proof that the person at the screen
+// owns the session, not that they are an administrator.
+const verifyUserPath = "/usr/lib/soca-manager/soca-verify-user"
+
+func verifyUserOS(_ string) error {
+	u, err := user.Current()
+	if err != nil {
+		return fmt.Errorf("cannot identify the current user: %v", err)
+	}
+	prog := verifyUserPath
+	if _, err := os.Stat(prog); err != nil {
+		// Dev mode, package not installed: polkit falls back to its generic
+		// action, which asks an administrator password.
+		prog = "/bin/true"
+	}
+	cmd := exec.Command(findFullPath("pkexec"), "--user", u.Username, prog)
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		return nil
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && (exitErr.ExitCode() == 126 || exitErr.ExitCode() == 127) {
+		return fmt.Errorf("authentication cancelled or refused")
+	}
+	return fmt.Errorf("authentication failed: %s", strings.TrimSpace(string(out)))
 }
