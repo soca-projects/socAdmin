@@ -267,6 +267,8 @@ func (a *App) StartServer() ServerStatus {
 	cmd.Env = append(os.Environ(),
 		fmt.Sprintf("PORT=%d", a.port),
 		fmt.Sprintf("DATA_DIR=%s", a.configDir),
+		// Local install: no engine detected means none is installed.
+		"SOCADMIN_MANAGER=1",
 	)
 	configureCmdOS(cmd)
 

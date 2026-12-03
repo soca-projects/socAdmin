@@ -107,6 +107,10 @@ export default function ConnectPage({ onOpenAdmin }: Props = {}) {
 
   const selectedType = watch("type");
 
+  // Started by Soca Manager with no engine installed: the API returns an
+  // empty list (in Docker it lists every engine instead).
+  const noLocalEngine = Array.isArray(systemInfo?.installed_sgbd) && systemInfo.installed_sgbd.length === 0;
+
   // Filter DB types to only show installed engines
   const availableTypes = systemInfo?.installed_sgbd?.length
     ? dbTypes.filter((t) => systemInfo.installed_sgbd.includes(t))
@@ -318,6 +322,14 @@ export default function ConnectPage({ onOpenAdmin }: Props = {}) {
           </div>
         )}
 
+        {noLocalEngine && !(preconfigured && preconfigured.length > 0) ? (
+          <div className="rounded-lg border border-border bg-card px-6 py-8 text-center space-y-2">
+            <p className="text-sm font-medium">No database found on this computer</p>
+            <p className="text-xs text-muted-foreground">
+              Install MySQL, PostgreSQL or MongoDB from Soca Manager, in the Databases tab.
+            </p>
+          </div>
+        ) : (<>
         {/* DB type selector — hidden when preconfigured connections exist */}
         {!(preconfigured && preconfigured.length > 0) && <Controller
           name="type"
@@ -414,6 +426,7 @@ export default function ConnectPage({ onOpenAdmin }: Props = {}) {
             </Button>
           </div>
         </form>
+        </>)}
 
         {/* Save dialog */}
         {saveDialogOpen && (
