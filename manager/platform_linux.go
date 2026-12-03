@@ -249,6 +249,11 @@ func runHelperInput(input string, command string, args ...string) error {
 	out, err = helperCmd(pkexecBin, append([]string{helperPath, command}, args...)...).CombinedOutput()
 	if err != nil {
 		log.Printf("[helper] %s %v failed: %s", command, args, strings.TrimSpace(string(out)))
+		// pkexec: 126 = password dialog dismissed, 127 = not authorized.
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && (exitErr.ExitCode() == 126 || exitErr.ExitCode() == 127) {
+			return fmt.Errorf("only an administrator of this computer can do this")
+		}
 		return fmt.Errorf("%s", strings.TrimSpace(string(out)))
 	}
 	log.Printf("[helper] %s %v ok (pkexec): %s", command, args, lastLines(string(out), 5))

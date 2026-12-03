@@ -9,10 +9,14 @@
   <action id="com.socadmin.manager.helper">
     <description>Soca Manager — manage database services</description>
     <message>Soca Manager needs permission to manage database services</message>
+    <!-- Fallback when sudo refuses (an account that is not an administrator
+         installing or removing a database): an administrator password,
+         remembered for a few minutes. Starting and stopping never get here:
+         the sudoers rule allows them for every account. -->
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>
-      <allow_active>yes</allow_active>
+      <allow_active>auth_admin_keep</allow_active>
     </defaults>
     <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/soca-manager/soca-helper</annotate>
     <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
