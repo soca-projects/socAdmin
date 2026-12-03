@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -16,24 +17,48 @@ func configureCmdOS(_ *exec.Cmd) {}
 
 func postInstallOS(_ *App, _ string) string { return "" }
 
-var extraSearchPaths = []string{
-	// MAMP MySQL
-	"/Applications/MAMP/Library/bin/mysql80/bin",
-	"/Applications/MAMP/Library/bin/mysql57/bin",
-	"/Applications/MAMP/Library/bin",
-	// Homebrew (arm64)
-	"/opt/homebrew/bin",
-	"/opt/homebrew/opt/mysql/bin",
-	"/opt/homebrew/opt/postgresql@17/bin",
-	"/opt/homebrew/opt/postgresql@16/bin",
-	"/opt/homebrew/opt/postgresql@15/bin",
-	"/opt/homebrew/opt/postgresql/bin",
-	"/opt/homebrew/opt/mongodb-community/bin",
-	// Homebrew (Intel)
-	"/usr/local/bin",
-	"/usr/local/opt/mysql/bin",
-	"/usr/local/opt/postgresql/bin",
-	"/usr/local/opt/mongodb-community/bin",
+var extraSearchPaths = darwinSearchPaths()
+
+func darwinSearchPaths() []string {
+	paths := []string{
+		// MAMP MySQL
+		"/Applications/MAMP/Library/bin/mysql80/bin",
+		"/Applications/MAMP/Library/bin/mysql57/bin",
+		"/Applications/MAMP/Library/bin",
+		// Homebrew (arm64)
+		"/opt/homebrew/bin",
+		"/opt/homebrew/opt/mysql/bin",
+		"/opt/homebrew/opt/mongodb-community/bin",
+		// Homebrew (Intel)
+		"/usr/local/bin",
+		"/usr/local/opt/mysql/bin",
+		"/usr/local/opt/mongodb-community/bin",
+	}
+	paths = append(paths, homebrewPgDirs()...)
+	return append(paths, "/opt/homebrew/opt/postgresql/bin", "/usr/local/opt/postgresql/bin")
+}
+
+// homebrewPgDirs lists /opt/homebrew/opt/postgresql@*/bin and
+// /usr/local/opt/postgresql@*/bin, newest first.
+func homebrewPgDirs() []string {
+	var dirs []string
+	for _, prefix := range []string{"/opt/homebrew/opt", "/usr/local/opt"} {
+		matches, _ := filepath.Glob(prefix + "/postgresql@*/bin")
+		dirs = append(dirs, matches...)
+	}
+	sort.Slice(dirs, func(i, j int) bool {
+		return pgVer(dirs[i]) > pgVer(dirs[j])
+	})
+	return dirs
+}
+
+func pgVer(path string) int {
+	base := filepath.Base(filepath.Dir(path))
+	if idx := strings.Index(base, "@"); idx >= 0 {
+		v, _ := strconv.Atoi(base[idx+1:])
+		return v
+	}
+	return 0
 }
 
 func binaryName() string { return "socadmin" }
@@ -146,7 +171,7 @@ func uninstallServiceOS(a *App, name string) error {
 			return fmt.Errorf("%s", string(out))
 		}
 	case "PostgreSQL":
-		for _, f := range []string{"postgresql@17", "postgresql@16", "postgresql@15", "postgresql@14", "postgresql"} {
+		for _, f := range append(installedPgFormulas(brew), "postgresql") {
 			exec.Command(brew, "services", "stop", f).CombinedOutput()
 			exec.Command(brew, "uninstall", "--force", f).CombinedOutput()
 		}
@@ -160,6 +185,28 @@ func uninstallServiceOS(a *App, name string) error {
 		return fmt.Errorf("unknown service: %s", name)
 	}
 	return nil
+}
+
+// installedPgFormulas returns the postgresql@N formulas that brew has
+// installed, newest first. It is used instead of a hardcoded version list so
+// that any future major version works without a code change.
+func installedPgFormulas(brew string) []string {
+	out, err := exec.Command(brew, "list", "--formula").CombinedOutput()
+	if err != nil {
+		return nil
+	}
+	var formulas []string
+	for _, f := range strings.Fields(string(out)) {
+		if strings.HasPrefix(f, "postgresql@") {
+			formulas = append(formulas, f)
+		}
+	}
+	sort.Slice(formulas, func(i, j int) bool {
+		vi, _ := strconv.Atoi(strings.TrimPrefix(formulas[i], "postgresql@"))
+		vj, _ := strconv.Atoi(strings.TrimPrefix(formulas[j], "postgresql@"))
+		return vi > vj
+	})
+	return formulas
 }
 
 // ─── Brew helper ─────────────────────────────────────────────────
@@ -379,14 +426,11 @@ func (a *App) startPostgresDarwin() error {
 	// Try brew services start
 	brew := findBrew()
 	if brew != "" {
-		for _, formula := range []string{"postgresql@17", "postgresql@16", "postgresql@15", "postgresql@14", "postgresql"} {
-			out, _ := exec.Command(brew, "list", formula).CombinedOutput()
-			if !strings.Contains(string(out), "Error") {
-				if brewServiceStart(formula) {
-					return nil
-				}
-				break
+		for _, formula := range installedPgFormulas(brew) {
+			if brewServiceStart(formula) {
+				return nil
 			}
+			break
 		}
 	}
 	// Try pg_ctl directly
@@ -411,13 +455,16 @@ func (a *App) stopPostgresDarwin() error {
 	a.unloadLaunchdService("postgresql")
 
 	// Try brew services stop
-	for _, formula := range []string{"postgresql@17", "postgresql@16", "postgresql@15", "postgresql@14", "postgresql"} {
-		if brewServiceIsRunning(formula) {
-			log.Printf("[pg stop] brew services stop %s", formula)
-			brewServiceStop(formula)
-			if waitPortClosed(a.pgPort, 3*time.Second) {
-				log.Printf("[pg stop] stopped via brew services")
-				return nil
+	brew := findBrew()
+	if brew != "" {
+		for _, formula := range installedPgFormulas(brew) {
+			if brewServiceIsRunning(formula) {
+				log.Printf("[pg stop] brew services stop %s", formula)
+				brewServiceStop(formula)
+				if waitPortClosed(a.pgPort, 3*time.Second) {
+					log.Printf("[pg stop] stopped via brew services")
+					return nil
+				}
 			}
 		}
 	}
@@ -448,16 +495,22 @@ func (a *App) stopPostgresDarwin() error {
 
 func (a *App) findPgDataDirDarwin() string {
 	home, _ := os.UserHomeDir()
-	candidates := []string{
-		"/opt/homebrew/var/postgresql@17",
-		"/opt/homebrew/var/postgresql@16",
-		"/opt/homebrew/var/postgresql@15",
-		"/opt/homebrew/var/postgresql@14",
+
+	// Versioned Homebrew data dirs, newest first (arm64 + Intel).
+	var candidates []string
+	for _, prefix := range []string{"/opt/homebrew/var", "/usr/local/var"} {
+		matches, _ := filepath.Glob(prefix + "/postgresql@*")
+		sort.Slice(matches, func(i, j int) bool {
+			return pgVer(matches[i]+"/bin") > pgVer(matches[j]+"/bin")
+		})
+		candidates = append(candidates, matches...)
+	}
+	candidates = append(candidates,
 		"/opt/homebrew/var/postgres",
 		"/usr/local/var/postgres",
 		filepath.Join(home, "postgres-data"),
 		"/var/lib/postgresql/data",
-	}
+	)
 	for _, c := range candidates {
 		if _, err := os.Stat(filepath.Join(c, "PG_VERSION")); err == nil {
 			return c
@@ -693,9 +746,37 @@ func detectOldMongoFCV() string {
 	return ""
 }
 
-// ownsServicePortOS reports whether the local server answers on port. Not
-// checked on this platform yet: an open port counts as the service.
-func ownsServicePortOS(_ string, _ int) bool { return true }
+// ownsServicePortOS reports whether the local server is what answers on port,
+// rather than another program such as a Docker container publishing the same
+// port. It finds the PID via lsof and checks the process name.
+func ownsServicePortOS(name string, port int) bool {
+	pid := findPIDOnPortOS(port)
+	if pid <= 0 {
+		return false
+	}
+	var expected []string
+	switch name {
+	case "MySQL":
+		expected = []string{"mysqld", "mariadbd"}
+	case "PostgreSQL":
+		expected = []string{"postgres"}
+	case "MongoDB":
+		expected = []string{"mongod"}
+	default:
+		return true
+	}
+	out, err := exec.Command("ps", "-o", "comm=", "-p", strconv.Itoa(pid)).CombinedOutput()
+	if err != nil {
+		return false
+	}
+	comm := filepath.Base(strings.TrimSpace(string(out)))
+	for _, e := range expected {
+		if comm == e {
+			return true
+		}
+	}
+	return false
+}
 
 func resetDBPasswordOS(_ *App, _, _, _ string) error {
 	return fmt.Errorf("resetting a database password is not supported on this system yet")
@@ -703,16 +784,3 @@ func resetDBPasswordOS(_ *App, _, _, _ string) error {
 
 func canResetDBPasswordOS() bool { return false }
 
-// verifyUserOS shows the system password dialog (administrator account).
-// The reason contains no quote, so it is safe inside the AppleScript string.
-func verifyUserOS(reason string) error {
-	script := fmt.Sprintf(`do shell script "true" with prompt "%s" with administrator privileges`, strings.ReplaceAll(reason, `"`, ""))
-	out, err := exec.Command("osascript", "-e", script).CombinedOutput()
-	if err == nil {
-		return nil
-	}
-	if strings.Contains(string(out), "-128") {
-		return fmt.Errorf("authentication cancelled")
-	}
-	return fmt.Errorf("authentication failed: %s", strings.TrimSpace(string(out)))
-}
