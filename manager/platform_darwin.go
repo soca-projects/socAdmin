@@ -693,9 +693,37 @@ func detectOldMongoFCV() string {
 	return ""
 }
 
-// ownsServicePortOS reports whether the local server answers on port. Not
-// checked on this platform yet: an open port counts as the service.
-func ownsServicePortOS(_ string, _ int) bool { return true }
+// ownsServicePortOS reports whether the local server is what answers on port,
+// rather than another program such as a Docker container publishing the same
+// port. It finds the PID via lsof and checks the process name.
+func ownsServicePortOS(name string, port int) bool {
+	pid := findPIDOnPortOS(port)
+	if pid <= 0 {
+		return false
+	}
+	var expected []string
+	switch name {
+	case "MySQL":
+		expected = []string{"mysqld", "mariadbd"}
+	case "PostgreSQL":
+		expected = []string{"postgres"}
+	case "MongoDB":
+		expected = []string{"mongod"}
+	default:
+		return true
+	}
+	out, err := exec.Command("ps", "-o", "comm=", "-p", strconv.Itoa(pid)).CombinedOutput()
+	if err != nil {
+		return false
+	}
+	comm := filepath.Base(strings.TrimSpace(string(out)))
+	for _, e := range expected {
+		if comm == e {
+			return true
+		}
+	}
+	return false
+}
 
 func resetDBPasswordOS(_ *App, _, _, _ string) error {
 	return fmt.Errorf("resetting a database password is not supported on this system yet")
