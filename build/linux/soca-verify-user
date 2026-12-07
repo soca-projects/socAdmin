@@ -1,0 +1,5 @@
+#!/bin/sh
+# Soca Manager — does nothing. Its polkit action (auth_self) makes pkexec ask
+# the user's own password: the Manager runs it to check that the person at
+# the screen owns the session before showing the socAdmin accounts.
+exit 0

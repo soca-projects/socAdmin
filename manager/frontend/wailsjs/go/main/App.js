@@ -6,6 +6,10 @@ export function CanInstallServices() {
   return window['go']['main']['App']['CanInstallServices']();
 }
 
+export function CanResetDBPassword() {
+  return window['go']['main']['App']['CanResetDBPassword']();
+}
+
 export function GetAllServices() {
   return window['go']['main']['App']['GetAllServices']();
 }
@@ -34,12 +38,28 @@ export function InstallService(arg1) {
   return window['go']['main']['App']['InstallService'](arg1);
 }
 
+export function ListAccounts() {
+  return window['go']['main']['App']['ListAccounts']();
+}
+
+export function LockAccounts() {
+  return window['go']['main']['App']['LockAccounts']();
+}
+
 export function OpenBrowser() {
   return window['go']['main']['App']['OpenBrowser']();
 }
 
 export function RepairMongoDB() {
   return window['go']['main']['App']['RepairMongoDB']();
+}
+
+export function ResetAccountPassword(arg1, arg2) {
+  return window['go']['main']['App']['ResetAccountPassword'](arg1, arg2);
+}
+
+export function ResetDBPassword(arg1, arg2) {
+  return window['go']['main']['App']['ResetDBPassword'](arg1, arg2);
 }
 
 export function SetAutoStart(arg1) {
@@ -80,4 +100,8 @@ export function StopService(arg1) {
 
 export function UninstallService(arg1) {
   return window['go']['main']['App']['UninstallService'](arg1);
+}
+
+export function UnlockAccounts() {
+  return window['go']['main']['App']['UnlockAccounts']();
 }

@@ -10,6 +10,8 @@ import (
 	"github.com/energye/systray"
 )
 
+func updateTrayStarting() {}
+
 const (
 	trayShow    = 0
 	trayStart   = 1
@@ -28,14 +30,17 @@ var trayEnd func()
 func initTray(app *App) {
 	trayApp = app
 
+	// GNOME's AppIndicator extension looks the icon name up in IconThemePath
+	// alone: there is no hicolor index.theme there, so icons inside
+	// hicolor/<size>/apps are not found. Files at the root of the path are
+	// ("unthemed" icons), so the icon is written there.
 	home, _ := os.UserHomeDir()
-	iconDir := filepath.Join(home, ".socadmin", "icons", "hicolor", "256x256", "apps")
-	os.MkdirAll(iconDir, 0755)
-	os.WriteFile(filepath.Join(iconDir, "soca-manager.png"), trayIconPNG, 0644)
-
 	themePath := filepath.Join(home, ".socadmin", "icons")
-	systray.SetIconName("soca-manager")
+	os.MkdirAll(themePath, 0755)
+	os.WriteFile(filepath.Join(themePath, "soca-manager.png"), trayIconPNG, 0644)
+
 	systray.SetIconThemePath(themePath)
+	systray.SetIconName("soca-manager")
 }
 
 func startTrayOnMainThread() {

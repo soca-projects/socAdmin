@@ -3,9 +3,13 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -66,6 +70,11 @@ type App struct {
 	mysqlPort int
 	pgPort    int
 	mongoPort int
+
+	// The socAdmin accounts stay hidden until the computer password is
+	// given, then for accountsUnlockTTL.
+	accountsMu            sync.Mutex
+	accountsUnlockedUntil time.Time
 }
 
 func init() {
@@ -75,8 +84,15 @@ func init() {
 
 func initDebugLog() {
 	home, _ := os.UserHomeDir()
+	// init() runs before NewApp creates ~/.socadmin: without this the log is
+	// silently lost on a first launch.
+	restrictConfigDir(filepath.Join(home, ".socadmin"))
 	logPath := filepath.Join(home, ".socadmin", "manager-debug.log")
-	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	// Keep the previous session's log: relaunching after a failure must not
+	// erase the trace of it.
+	os.Rename(logPath, logPath+".old")
+	os.Chmod(logPath+".old", 0600)
+	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
 	if err != nil {
 		return
 	}
@@ -143,7 +159,7 @@ func ensurePATH() {
 func NewApp() *App {
 	home, _ := os.UserHomeDir()
 	configDir := filepath.Join(home, ".socadmin")
-	os.MkdirAll(configDir, 0755)
+	restrictConfigDir(configDir)
 
 	a := &App{
 		port:        8080,
@@ -214,8 +230,26 @@ func (a *App) StartServer() ServerStatus {
 	}
 
 	if isPortOpen(a.port) {
-		pid := findPIDOnPort(a.port)
-		return ServerStatus{Running: true, Port: a.port, PID: pid, URL: fmt.Sprintf("http://localhost:%d", a.port)}
+		// Only an already running socAdmin counts: another program on the
+		// port (a web server, a Docker container) must not be shown as
+		// "started" nor opened in the browser.
+		if isSocAdminOn(a.port) {
+			pid := findPIDOnPort(a.port)
+			updateTrayServerState(true)
+			return ServerStatus{Running: true, Port: a.port, PID: pid, URL: fmt.Sprintf("http://localhost:%d", a.port)}
+		}
+		// Another program holds the port (a web server, a Docker
+		// container): move socAdmin to a free port instead of failing, and
+		// keep it so the next start and the browser use the same one.
+		free := findFreePort(a.port + 1)
+		if free == 0 {
+			a.emitError(fmt.Sprintf("Port %d is already used by another program, and no free port was found after it.\nChange the socAdmin port in the settings.", a.port))
+			return ServerStatus{Running: false, Port: a.port}
+		}
+		log.Printf("[server] port %d is used by another program, moving socAdmin to %d", a.port, free)
+		a.emitEvent("server:info", fmt.Sprintf("Port %d was already used by another program, so socAdmin now runs on port %d.", a.port, free))
+		a.port = free
+		a.saveConfig()
 	}
 
 	binPath := a.findBinary()
@@ -233,6 +267,8 @@ func (a *App) StartServer() ServerStatus {
 	cmd.Env = append(os.Environ(),
 		fmt.Sprintf("PORT=%d", a.port),
 		fmt.Sprintf("DATA_DIR=%s", a.configDir),
+		// Local install: no engine detected means none is installed.
+		"SOCADMIN_MANAGER=1",
 	)
 	configureCmdOS(cmd)
 
@@ -243,13 +279,19 @@ func (a *App) StartServer() ServerStatus {
 
 	a.serverProc = cmd.Process
 	a.startedAt = time.Now()
+	updateTrayStarting()
 
-	go a.waitForPort(a.port, "server:started", func() {
-		updateTrayServerState(true)
-		if a.openOnStart {
-			a.openBrowserInternal()
+	go func() {
+		ready := a.waitForPort(a.port, "server:started", func() {
+			updateTrayServerState(true)
+			if a.openOnStart {
+				a.openBrowserInternal()
+			}
+		})
+		if !ready {
+			updateTrayServerState(false)
 		}
-	})
+	}()
 
 	return a.serverStatusLocked()
 }
@@ -304,9 +346,11 @@ func (a *App) serverStatusLocked() ServerStatus {
 
 func (a *App) GetAllServices() []ServiceStatus {
 	return []ServiceStatus{
-		a.detectService("MySQL", a.mysqlPort, []string{"mysqld", "mysql.server", "mysql"}, []string{"--version"}),
-		a.detectService("PostgreSQL", a.pgPort, []string{"postgres", "pg_isready", "psql"}, []string{"--version"}),
-		a.detectService("MongoDB", a.mongoPort, []string{"mongod", "mongosh"}, []string{"--version"}),
+		// Server binaries only: a client (mysql, psql, pg_isready, mongosh) on
+		// its own does not make the database installed on this machine.
+		a.detectService("MySQL", a.mysqlPort, []string{"mysqld", "mariadbd", "mysql.server"}, []string{"--version"}),
+		a.detectService("PostgreSQL", a.pgPort, []string{"postgres"}, []string{"--version"}),
+		a.detectService("MongoDB", a.mongoPort, []string{"mongod"}, []string{"--version"}),
 	}
 }
 
@@ -323,7 +367,9 @@ func (a *App) detectService(name string, port int, binaries []string, versionArg
 		}
 	}
 
-	s.Running = isPortOpen(port)
+	// The port alone says nothing about who answers (a Docker container, for
+	// one): the platform confirms the local server is the one listening.
+	s.Running = s.Installed && isPortOpen(port) && ownsServicePortOS(name, port)
 	if s.Running {
 		s.PID = findPIDOnPort(port)
 	}
@@ -333,6 +379,10 @@ func (a *App) detectService(name string, port int, binaries []string, versionArg
 
 func (a *App) StartService(name string) {
 	go func() {
+		if port := a.servicePort(name); isPortOpen(port) && !ownsServicePortOS(name, port) {
+			a.emitError(fmt.Sprintf("Port %d is already used by another program (a Docker container, for example).\nStop it, or give %s another port in the settings.", port, name))
+			return
+		}
 		err := startServiceOS(a, name)
 		if err != nil {
 			log.Printf("[service] Failed to start %s: %v", name, err)
@@ -506,7 +556,8 @@ func (a *App) InstallService(name string) {
 		}
 		ensurePATH()
 		if info := postInstallOS(a, name); info != "" {
-			log.Printf("[install] %s: %s", name, info)
+			// info may hold a generated password: never write it to the log.
+			log.Printf("[install] %s: post-install done", name)
 			a.emitEvent("install:info", info)
 		}
 		a.emitEvent("install:done", name)
@@ -524,14 +575,72 @@ func (a *App) UninstallService(name string) {
 			a.waitForPortClosed(port)
 		}
 
+		log.Printf("[uninstall] %s: starting", name)
 		a.emitEvent("uninstall:progress", fmt.Sprintf("Uninstalling %s...", name))
 		err := uninstallServiceOS(a, name)
 		if err != nil {
+			log.Printf("[uninstall] %s failed: %v", name, err)
 			a.emitError(fmt.Sprintf("Failed to uninstall %s: %v", name, err))
 			return
 		}
+		// A package manager can report success while the server stays (only a
+		// metapackage removed): trust what is on disk, not the exit code.
+		for _, s := range a.GetAllServices() {
+			if s.Name == name && s.Installed {
+				log.Printf("[uninstall] %s: still installed at %s", name, s.Path)
+				a.emitError(fmt.Sprintf("Failed to uninstall %s: it is still installed (%s)", name, s.Path))
+				return
+			}
+		}
+		log.Printf("[uninstall] %s: done", name)
 		a.emitEvent("uninstall:done", name)
 	}()
+}
+
+// dbAccountUser is the account the Manager creates in MySQL and PostgreSQL
+// for socAdmin, so the servers' own admin accounts stay untouched.
+const dbAccountUser = "socadmin"
+
+// ResetDBPassword sets a new password on the socadmin account of a database
+// (creating the account if needed). An empty password generates one. The
+// returned message gives the login to use in socAdmin.
+func (a *App) ResetDBPassword(name, password string) (string, error) {
+	if password == "" {
+		password = randomPassword()
+	}
+	if strings.ContainsAny(password, "\n\r\x00") {
+		return "", fmt.Errorf("the password cannot contain line breaks")
+	}
+	a.installMu.Lock()
+	defer a.installMu.Unlock()
+	log.Printf("[password] %s: resetting the %s password", name, dbAccountUser)
+	if err := resetDBPasswordOS(a, name, dbAccountUser, password); err != nil {
+		log.Printf("[password] %s failed: %v", name, err)
+		return "", err
+	}
+	log.Printf("[password] %s: done", name)
+	return dbAccountInfo(name, password), nil
+}
+
+func (a *App) CanResetDBPassword() bool {
+	return canResetDBPasswordOS()
+}
+
+func dbAccountInfo(name, password string) string {
+	return fmt.Sprintf("%s login for socAdmin:\nuser: %s\npassword: %s\nKeep it somewhere safe. If you lose it, use \"Reset password\" again.", name, dbAccountUser, password)
+}
+
+// randomPassword returns 16 characters without look-alikes (0/O, 1/l/I).
+func randomPassword() string {
+	const chars = "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return fmt.Sprintf("socadmin-%d", time.Now().UnixNano())
+	}
+	for i := range b {
+		b[i] = chars[int(b[i])%len(chars)]
+	}
+	return string(b)
 }
 
 func (a *App) CanInstallServices() bool {
@@ -705,7 +814,7 @@ func findPIDOnPort(port int) int {
 	return findPIDOnPortOS(port)
 }
 
-func (a *App) waitForPort(port int, event string, onReady func()) {
+func (a *App) waitForPort(port int, event string, onReady func()) bool {
 	for i := 0; i < 30; i++ {
 		conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 200*time.Millisecond)
 		if err == nil {
@@ -714,11 +823,12 @@ func (a *App) waitForPort(port int, event string, onReady func()) {
 			if onReady != nil {
 				onReady()
 			}
-			return
+			return true
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
 	a.emitError(fmt.Sprintf("Port %d not reachable after 6s", port))
+	return false
 }
 
 func (a *App) waitForPortClosed(port int) {
@@ -773,6 +883,36 @@ func (a *App) emitEvent(event string, data interface{}) {
 	if a.ctx != nil {
 		wailsRuntime.EventsEmit(a.ctx, event, data)
 	}
+}
+
+// findFreePort returns the first port from start on that nothing listens on
+// and that can be bound locally, or 0 after 100 tries.
+func findFreePort(start int) int {
+	for p := start; p < start+100 && p <= 65535; p++ {
+		if isPortOpen(p) {
+			continue
+		}
+		l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p))
+		if err != nil {
+			continue
+		}
+		l.Close()
+		return p
+	}
+	return 0
+}
+
+// isSocAdminOn reports whether a socAdmin server answers on port, through its
+// /-/health route.
+func isSocAdminOn(port int) bool {
+	client := http.Client{Timeout: time.Second}
+	resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/-/health", port))
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
+	return resp.StatusCode == http.StatusOK && strings.Contains(string(body), `"status":"ok"`)
 }
 
 func isPortOpen(port int) bool {
@@ -833,7 +973,8 @@ func (a *App) saveConfig() {
 		"port=%d\nautoStart=%t\nopenOnStart=%t\nmysqlPort=%d\npgPort=%d\nmongoPort=%d\nprojectDir=%s\n",
 		a.port, a.autoStart, a.openOnStart, a.mysqlPort, a.pgPort, a.mongoPort, a.projectDir,
 	)
-	os.WriteFile(a.configPath(), []byte(content), 0644)
+	os.WriteFile(a.configPath(), []byte(content), 0600)
+	os.Chmod(a.configPath(), 0600)
 }
 
 func formatDuration(d time.Duration) string {
@@ -848,4 +989,117 @@ func formatDuration(d time.Duration) string {
 		return fmt.Sprintf("%dm %ds", m, s)
 	}
 	return fmt.Sprintf("%ds", s)
+}
+
+// restrictConfigDir creates ~/.socadmin for its owner only: it holds the
+// socAdmin accounts, saved connections and logs. Folders created by older
+// versions were readable by every account on the machine, so the mode is
+// fixed on existing ones too.
+func restrictConfigDir(dir string) {
+	os.MkdirAll(dir, 0700)
+	os.Chmod(dir, 0700)
+}
+
+// ─── socAdmin accounts (behind the computer password) ──────────
+
+// accountsUnlockTTL is how long the accounts stay visible after the
+// computer password: long enough to look one up and reset it.
+const accountsUnlockTTL = 5 * time.Minute
+
+type Account struct {
+	Email     string `json:"email"`
+	Role      string `json:"role"`
+	CreatedAt string `json:"created_at"`
+}
+
+// UnlockAccounts asks the computer password (or Touch ID / Windows Hello)
+// through the system dialog. The accounts and their reset stay locked
+// otherwise, whatever the window does.
+func (a *App) UnlockAccounts() error {
+	if err := verifyUserOS("Soca Manager needs your computer password to manage the socAdmin accounts."); err != nil {
+		log.Printf("[accounts] unlock refused: %v", err)
+		return err
+	}
+	a.accountsMu.Lock()
+	a.accountsUnlockedUntil = time.Now().Add(accountsUnlockTTL)
+	a.accountsMu.Unlock()
+	log.Printf("[accounts] unlocked")
+	return nil
+}
+
+func (a *App) LockAccounts() {
+	a.accountsMu.Lock()
+	a.accountsUnlockedUntil = time.Time{}
+	a.accountsMu.Unlock()
+}
+
+func (a *App) checkAccountsUnlocked() error {
+	a.accountsMu.Lock()
+	defer a.accountsMu.Unlock()
+	if time.Now().After(a.accountsUnlockedUntil) {
+		return fmt.Errorf("locked: confirm your computer password first")
+	}
+	return nil
+}
+
+func (a *App) ListAccounts() ([]Account, error) {
+	if err := a.checkAccountsUnlocked(); err != nil {
+		return nil, err
+	}
+	out, err := a.runSocAdminCLI("", "--list-users", "--json")
+	if err != nil {
+		return nil, err
+	}
+	var accounts []Account
+	if err := json.Unmarshal(out, &accounts); err != nil {
+		return nil, fmt.Errorf("unexpected answer from socadmin: %v", err)
+	}
+	return accounts, nil
+}
+
+func (a *App) ResetAccountPassword(email, password string) error {
+	if err := a.checkAccountsUnlocked(); err != nil {
+		return err
+	}
+	if strings.ContainsAny(password, "\n\r\x00") {
+		return fmt.Errorf("the password cannot contain line breaks")
+	}
+	if _, err := a.runSocAdminCLI(password, "--reset-password", email, "--password-stdin"); err != nil {
+		log.Printf("[accounts] password reset for %s failed: %v", email, err)
+		return err
+	}
+	log.Printf("[accounts] password reset for %s", email)
+	return nil
+}
+
+// runSocAdminCLI runs the socadmin binary on the Manager's data folder and
+// returns its stdout. input, when set, goes to stdin (passwords never go in
+// argv, where any user sees them with ps).
+func (a *App) runSocAdminCLI(input string, args ...string) ([]byte, error) {
+	binPath := a.findBinary()
+	if binPath == "" {
+		return nil, fmt.Errorf("socAdmin binary not found")
+	}
+	cmd := exec.Command(binPath, args...)
+	if a.projectDir != "" {
+		cmd.Dir = a.projectDir
+	} else {
+		cmd.Dir = a.configDir
+	}
+	cmd.Env = append(os.Environ(), fmt.Sprintf("DATA_DIR=%s", a.configDir))
+	if input != "" {
+		cmd.Stdin = strings.NewReader(input + "\n")
+	}
+	configureCmdOS(cmd)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		msg := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(stderr.String()), "Error: "))
+		if msg == "" {
+			msg = err.Error()
+		}
+		return nil, fmt.Errorf("%s", msg)
+	}
+	return out, nil
 }

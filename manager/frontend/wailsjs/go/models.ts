@@ -1,5 +1,21 @@
 export namespace main {
 	
+	export class Account {
+	    email: string;
+	    role: string;
+	    created_at: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new Account(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.email = source["email"];
+	        this.role = source["role"];
+	        this.created_at = source["created_at"];
+	    }
+	}
 	export class AppConfig {
 	    port: number;
 	    autoStart: boolean;

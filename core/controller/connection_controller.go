@@ -114,7 +114,8 @@ func (c *ConnectionController) UseSavedConnection(w http.ResponseWriter, r *http
 	// Decrypt password
 	password, err := security.Decrypt(conn.PasswordEnc, c.encKey)
 	if err != nil {
-		jsonError(w, http.StatusInternalServerError, "failed to decrypt credentials")
+		// The key that encrypted it is gone (system keyring cleared, say).
+		jsonError(w, http.StatusInternalServerError, "Please save this connection again.")
 		return
 	}
 

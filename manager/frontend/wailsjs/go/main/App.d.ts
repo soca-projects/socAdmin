@@ -4,6 +4,8 @@ import {main} from '../models';
 
 export function CanInstallServices():Promise<boolean>;
 
+export function CanResetDBPassword():Promise<boolean>;
+
 export function GetAllServices():Promise<Array<main.ServiceStatus>>;
 
 export function GetConfig():Promise<main.AppConfig>;
@@ -18,9 +20,17 @@ export function GetVersion():Promise<string>;
 
 export function InstallService(arg1:string):Promise<void>;
 
+export function ListAccounts():Promise<Array<main.Account>>;
+
+export function LockAccounts():Promise<void>;
+
 export function OpenBrowser():Promise<void>;
 
 export function RepairMongoDB():Promise<void>;
+
+export function ResetAccountPassword(arg1:string,arg2:string):Promise<void>;
+
+export function ResetDBPassword(arg1:string,arg2:string):Promise<string>;
 
 export function SetAutoStart(arg1:boolean):Promise<void>;
 
@@ -41,3 +51,5 @@ export function StopServer():Promise<main.ServerStatus>;
 export function StopService(arg1:string):Promise<void>;
 
 export function UninstallService(arg1:string):Promise<void>;
+
+export function UnlockAccounts():Promise<void>;

@@ -9,6 +9,7 @@ services:
       - PORT=8080
       - DATA_DIR=/data
       # - JWT_SECRET=change-me-to-a-random-string-at-least-32-chars
+      # - ENCRYPTION_KEY=output-of-openssl-rand-hex-32
       - ADMIN_EMAIL=admin@test.com
       - ADMIN_PASSWORD=Test1234!@
       - REGISTRATION_ENABLED=true

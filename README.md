@@ -147,6 +147,7 @@ socAdmin/
 | `PORT` | No | `8080` | HTTP listening port |
 | `DATA_DIR` | No | `.` | Persistent data directory |
 | `JWT_SECRET` | **Yes** (prod) | auto-generated | JWT signing key (min 32 chars) |
+| `ENCRYPTION_KEY` | No | OS keyring, else `socadmin.db` | AES-256 key for saved DB passwords (64 hex chars, `openssl rand -hex 32`) |
 | `ADMIN_EMAIL` | No | — | Initial admin account email |
 | `ADMIN_PASSWORD` | No | — | Initial admin password (8+ chars, upper+lower+digit+special) |
 | `MYSQL_HOST` | No | — | MySQL connection host |

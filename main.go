@@ -22,6 +22,9 @@ import (
 
 func main() {
 	resetEmail := flag.String("reset-password", "", "Reset the password of the user with this email (interactive). Does not start the server.")
+	passwordStdin := flag.Bool("password-stdin", false, "With -reset-password: read the new password from stdin, without prompts (for scripts and the Manager).")
+	listUsers := flag.Bool("list-users", false, "List the socAdmin accounts (email, role, creation date). Does not start the server.")
+	jsonOut := flag.Bool("json", false, "With -list-users: print JSON.")
 	flag.Parse()
 
 	// Data directory: all persistent files (socadmin.db, TLS certs, etc.)
@@ -31,15 +34,36 @@ func main() {
 		if err := os.MkdirAll(dataDir, 0700); err != nil {
 			log.Fatalf("Failed to create data directory %s: %v", dataDir, err)
 		}
+		// MkdirAll keeps the mode of an existing folder: older versions left
+		// it readable by every account on the machine.
+		os.Chmod(dataDir, 0700)
 	}
 	dbPath := "socadmin.db"
 	if dataDir != "" {
 		dbPath = dataDir + "/socadmin.db"
 	}
 
+	restrictDBFiles(dbPath)
 	authRepo, err := auth.NewRepository(dbPath)
 	if err != nil {
 		log.Fatalf("Failed to initialize database: %v", err)
+	}
+	restrictDBFiles(dbPath)
+
+	if *listUsers {
+		if err := runListUsers(authRepo, *jsonOut); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+
+	if *resetEmail != "" && *passwordStdin {
+		if err := runPasswordResetStdin(authRepo, *resetEmail); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+		os.Exit(0)
 	}
 
 	if *resetEmail != "" {
@@ -67,6 +91,12 @@ func main() {
 		}
 	}
 	auth.InitJWTSecret(secret)
+	// Refuse access tokens issued before the account's last password change
+	// (or of a deleted account). Fails closed on a database error.
+	auth.SetSessionCheck(func(userID int64, issuedAt time.Time) bool {
+		validAfter, err := authRepo.SessionsValidAfter(userID)
+		return err == nil && issuedAt.Unix() >= validAfter
+	})
 
 	// Clean expired refresh tokens on startup
 	if err := authRepo.CleanExpiredTokens(); err != nil {
@@ -74,10 +104,11 @@ func main() {
 	}
 
 	// Initialize AES-256 encryption key for DB credentials
-	encKey, err := authRepo.GetOrCreateEncryptionKey()
+	encKey, keySource, err := authRepo.LoadEncryptionKey(dbPath)
 	if err != nil {
 		log.Fatalf("Failed to initialize encryption key: %v", err)
 	}
+	log.Printf("Encryption key: %s", keySource)
 
 	// Initialize random API prefix (non-guessable URL)
 	apiPrefix, err := authRepo.GetOrCreateAPIPrefix()
@@ -265,4 +296,13 @@ func main() {
 	}
 
 	log.Println("Server stopped gracefully")
+}
+
+// restrictDBFiles makes the database readable by its owner only: it holds the
+// accounts and the saved connections. SQLite creates the -wal and -shm files
+// with the mode of the database, so fixing the database first covers them.
+func restrictDBFiles(dbPath string) {
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		os.Chmod(dbPath+suffix, 0600)
+	}
 }

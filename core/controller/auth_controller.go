@@ -320,5 +320,9 @@ func (c *AuthController) ChangePassword(w http.ResponseWriter, r *http.Request) 
 	}
 
 	logger.Auth("password_change", claims.UserID, requestIP(r))
+	// The change signed out every session, keep this one signed in.
+	if tokens, err := c.authService.IssueTokens(claims.UserID); err == nil {
+		setAuthCookies(w, r, tokens)
+	}
 	jsonResponse(w, http.StatusOK, map[string]string{"status": "password updated"})
 }

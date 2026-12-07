@@ -107,6 +107,10 @@ export default function ConnectPage({ onOpenAdmin }: Props = {}) {
 
   const selectedType = watch("type");
 
+  // Started by Soca Manager with no engine installed: the API returns an
+  // empty list (in Docker it lists every engine instead).
+  const noLocalEngine = Array.isArray(systemInfo?.installed_sgbd) && systemInfo.installed_sgbd.length === 0;
+
   // Filter DB types to only show installed engines
   const availableTypes = systemInfo?.installed_sgbd?.length
     ? dbTypes.filter((t) => systemInfo.installed_sgbd.includes(t))
@@ -216,7 +220,7 @@ export default function ConnectPage({ onOpenAdmin }: Props = {}) {
             <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider mb-2">
               Pre-configured
             </p>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <div className="flex flex-col sm:flex-row gap-2">
               {preconfigured.map((pc) => (
                 <button
                   key={pc.type}
@@ -229,7 +233,7 @@ export default function ConnectPage({ onOpenAdmin }: Props = {}) {
                     setValue("password", "");
                     connectMutation.reset();
                   }}
-                  className={`flex items-center justify-center gap-2 px-3 py-2.5 rounded-md text-sm font-medium transition-colors border ${
+                  className={`flex flex-1 items-center justify-center gap-2 px-3 py-2.5 rounded-md text-sm font-medium whitespace-nowrap transition-colors border ${
                     selectedType === pc.type
                       ? "bg-primary text-primary-foreground border-primary"
                       : pc.type === "mysql" ? "border-db-mysql/30 bg-db-mysql/5 hover:bg-db-mysql/10 text-db-mysql" :
@@ -318,18 +322,26 @@ export default function ConnectPage({ onOpenAdmin }: Props = {}) {
           </div>
         )}
 
+        {noLocalEngine && !(preconfigured && preconfigured.length > 0) ? (
+          <div className="rounded-lg border border-border bg-card px-6 py-8 text-center space-y-2">
+            <p className="text-sm font-medium">No database found on this computer</p>
+            <p className="text-xs text-muted-foreground">
+              Install MySQL, PostgreSQL or MongoDB from Soca Manager, in the Databases tab.
+            </p>
+          </div>
+        ) : (<>
         {/* DB type selector — hidden when preconfigured connections exist */}
         {!(preconfigured && preconfigured.length > 0) && <Controller
           name="type"
           control={control}
           render={({ field }) => (
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <div className="flex flex-col sm:flex-row gap-2">
               {availableTypes.map((t) => (
                 <button
                   key={t}
                   type="button"
                   onClick={() => handleTypeChange(t, field.onChange)}
-                  className={`flex items-center justify-center gap-2 px-3 py-2.5 rounded-md text-sm font-medium transition-colors border ${
+                  className={`flex flex-1 items-center justify-center gap-2 px-3 py-2.5 rounded-md text-sm font-medium whitespace-nowrap transition-colors border ${
                     selectedType === t
                       ? "bg-primary text-primary-foreground border-primary"
                       : t === "mysql" ? "border-db-mysql/30 bg-db-mysql/5 hover:bg-db-mysql/10 text-db-mysql"
@@ -414,6 +426,7 @@ export default function ConnectPage({ onOpenAdmin }: Props = {}) {
             </Button>
           </div>
         </form>
+        </>)}
 
         {/* Save dialog */}
         {saveDialogOpen && (

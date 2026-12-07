@@ -2,6 +2,8 @@
 package main
 
 import (
+	"encoding/base64"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -12,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf16"
 )
 
 const createNoWindow = 0x08000000
@@ -797,4 +800,63 @@ func (a *App) setupMySQLAfterInstall() string {
 
 func repairMongoFCV(_ *App) error {
 	return fmt.Errorf("automatic MongoDB repair is not yet supported on Windows")
+}
+
+// ownsServicePortOS reports whether the local server answers on port. Not
+// checked on this platform yet: an open port counts as the service.
+func ownsServicePortOS(_ string, _ int) bool { return true }
+
+func resetDBPasswordOS(_ *App, _, _, _ string) error {
+	return fmt.Errorf("resetting a database password is not supported on this system yet")
+}
+
+func canResetDBPasswordOS() bool { return false }
+
+// verifyUserScript asks Windows Hello (PIN, fingerprint, face) when it is set
+// up, else the Windows password, checked against the local account.
+// Exit codes: 0 verified, 1 refused, 2 cancelled.
+const verifyUserScript = `
+$msg = $env:SOCA_VERIFY_REASON
+try {
+  Add-Type -AssemblyName System.Runtime.WindowsRuntime
+  $null = [Windows.Security.Credentials.UI.UserConsentVerifier, Windows.Security.Credentials.UI, ContentType = WindowsRuntime]
+  $asTask = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation` + "`" + `1' } | Select-Object -First 1
+  $avail = $asTask.MakeGenericMethod([Windows.Security.Credentials.UI.UserConsentVerifierAvailability]).Invoke($null, @([Windows.Security.Credentials.UI.UserConsentVerifier]::CheckAvailabilityAsync()))
+  $avail.Wait()
+  if ($avail.Result -eq 'Available') {
+    $t = $asTask.MakeGenericMethod([Windows.Security.Credentials.UI.UserConsentVerificationResult]).Invoke($null, @([Windows.Security.Credentials.UI.UserConsentVerifier]::RequestVerificationAsync($msg)))
+    $t.Wait()
+    if ($t.Result -eq 'Verified') { exit 0 }
+    if ($t.Result -eq 'Canceled') { exit 2 }
+    exit 1
+  }
+} catch { }
+$c = $Host.UI.PromptForCredential('Soca Manager', $msg, $env:USERNAME, '')
+if (-not $c) { exit 2 }
+Add-Type -AssemblyName System.DirectoryServices.AccountManagement
+$ctx = New-Object System.DirectoryServices.AccountManagement.PrincipalContext([System.DirectoryServices.AccountManagement.ContextType]::Machine)
+if ($ctx.ValidateCredentials($env:USERNAME, $c.GetNetworkCredential().Password)) { exit 0 }
+exit 1
+`
+
+func verifyUserOS(reason string) error {
+	// -EncodedCommand takes UTF-16LE base64: no quoting issue in the script.
+	u := utf16.Encode([]rune(verifyUserScript))
+	b := make([]byte, len(u)*2)
+	for i, r := range u {
+		b[2*i] = byte(r)
+		b[2*i+1] = byte(r >> 8)
+	}
+	cmd := exec.Command("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", base64.StdEncoding.EncodeToString(b))
+	cmd.Env = append(os.Environ(), "SOCA_VERIFY_REASON="+reason)
+	hideWindow(cmd)
+	err := cmd.Run()
+	if err == nil {
+		return nil
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == 2 {
+		return fmt.Errorf("authentication cancelled")
+	}
+	return fmt.Errorf("authentication refused")
 }
