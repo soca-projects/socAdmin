@@ -769,9 +769,190 @@ func ownsServicePortOS(name string, port int) bool {
 	return false
 }
 
-func resetDBPasswordOS(_ *App, _, _, _ string) error {
-	return fmt.Errorf("resetting a database password is not supported on this system yet")
+func canResetDBPasswordOS() bool {
+	brew := findBrew()
+	if brew == "" {
+		return false
+	}
+	out, _ := exec.Command(brew, "list", "--formula").CombinedOutput()
+	for _, f := range strings.Fields(string(out)) {
+		if f == "mysql" || strings.HasPrefix(f, "postgresql@") || f == "postgresql" {
+			return true
+		}
+	}
+	return false
 }
 
-func canResetDBPasswordOS() bool { return false }
+func resetDBPasswordOS(a *App, name, user, password string) error {
+	if err := verifyUserOS(""); err != nil {
+		return err
+	}
+	switch name {
+	case "MySQL":
+		return resetMySQLPasswordDarwin(a, user, password)
+	case "PostgreSQL":
+		return resetPgPasswordDarwin(a, user, password)
+	default:
+		return fmt.Errorf("%s has no password to reset", name)
+	}
+}
+
+// ─── MySQL password reset ────────────────────────────────────────
+
+func resetMySQLPasswordDarwin(a *App, user, password string) error {
+	mysqlBin := findBin("mysql")
+	if mysqlBin == "" {
+		return fmt.Errorf("mysql client not found")
+	}
+
+	lit := escapeMySQLLiteral(password)
+	sql := mysqlAccountSQL(user, lit)
+
+	if tryMySQLDirect(mysqlBin, a.mysqlPort, sql) == nil {
+		return nil
+	}
+
+	return resetMySQLViaInitFile(a, user, password)
+}
+
+func escapeMySQLLiteral(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, `'`, `''`)
+	return s
+}
+
+func mysqlAccountSQL(user, lit string) string {
+	var b strings.Builder
+	for _, host := range []string{"localhost", "127.0.0.1"} {
+		fmt.Fprintf(&b, "CREATE USER IF NOT EXISTS '%s'@'%s' IDENTIFIED BY '%s';\n", user, host, lit)
+		fmt.Fprintf(&b, "ALTER USER '%s'@'%s' IDENTIFIED BY '%s';\n", user, host, lit)
+		fmt.Fprintf(&b, "GRANT ALL PRIVILEGES ON *.* TO '%s'@'%s' WITH GRANT OPTION;\n", user, host)
+	}
+	b.WriteString("FLUSH PRIVILEGES;\n")
+	return b.String()
+}
+
+func tryMySQLDirect(mysqlBin string, port int, sql string) error {
+	cmd := exec.Command(mysqlBin, "-u", "root", "--protocol=tcp",
+		fmt.Sprintf("--port=%d", port))
+	cmd.Stdin = strings.NewReader(sql)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%s", strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func resetMySQLViaInitFile(a *App, user, password string) error {
+	mysqldBin := findBin("mysqld")
+	if mysqldBin == "" {
+		mysqldBin = findBin("mysqld_safe")
+	}
+	if mysqldBin == "" {
+		return fmt.Errorf("mysqld not found")
+	}
+	dataDir := findMySQLDataDirDarwin()
+	if dataDir == "" {
+		return fmt.Errorf("MySQL data directory not found")
+	}
+
+	lit := escapeMySQLLiteral(password)
+	sql := mysqlAccountSQL(user, lit)
+
+	tmpDir, err := os.MkdirTemp("", "socadmin-mysql-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmpDir)
+	if err := os.Chmod(tmpDir, 0700); err != nil {
+		return err
+	}
+	initFile := filepath.Join(tmpDir, "init.sql")
+	if err := os.WriteFile(initFile, []byte(sql), 0600); err != nil {
+		return err
+	}
+
+	brew := findBrew()
+	if brew != "" {
+		exec.Command(brew, "services", "stop", "mysql").CombinedOutput()
+	}
+	a.stopMySQLDarwin()
+	if !waitPortClosed(a.mysqlPort, 5*time.Second) {
+		log.Printf("[mysql-reset] port %d still open after stop", a.mysqlPort)
+	}
+
+	cmd := exec.Command(mysqldBin,
+		fmt.Sprintf("--datadir=%s", dataDir),
+		fmt.Sprintf("--port=%d", a.mysqlPort),
+		fmt.Sprintf("--init-file=%s", initFile),
+	)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		a.startMySQLDarwin()
+		return fmt.Errorf("could not start mysqld with --init-file: %v", err)
+	}
+
+	ok := waitPortOpen(a.mysqlPort, 15*time.Second)
+
+	if pid := findPIDOnPort(a.mysqlPort); pid > 0 {
+		if proc, err := os.FindProcess(pid); err == nil {
+			proc.Signal(os.Interrupt)
+			waitPortClosed(a.mysqlPort, 5*time.Second)
+		}
+	}
+	cmd.Process.Kill()
+	cmd.Wait()
+
+	if startErr := a.startMySQLDarwin(); startErr != nil {
+		log.Printf("[mysql-reset] could not restart MySQL: %v", startErr)
+	}
+	waitPortOpen(a.mysqlPort, 10*time.Second)
+
+	if !ok {
+		return fmt.Errorf("mysqld with --init-file did not start in time")
+	}
+	return nil
+}
+
+var findMySQLDataDirDarwin = findMySQLDataDirDarwinDefault
+
+func findMySQLDataDirDarwinDefault() string {
+	for _, d := range []string{
+		"/opt/homebrew/var/mysql",
+		"/usr/local/var/mysql",
+	} {
+		if info, err := os.Stat(d); err == nil && info.IsDir() {
+			return d
+		}
+	}
+	return ""
+}
+
+// ─── PostgreSQL password reset ───────────────────────────────────
+
+func resetPgPasswordDarwin(a *App, user, password string) error {
+	psqlBin := findBin("psql")
+	if psqlBin == "" {
+		return fmt.Errorf("psql not found")
+	}
+	lit := strings.ReplaceAll(password, `'`, `''`)
+	currentUser := os.Getenv("USER")
+	if currentUser == "" {
+		currentUser = "postgres"
+	}
+	sql := fmt.Sprintf(
+		`DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '%s') THEN CREATE ROLE "%s" LOGIN SUPERUSER; END IF; END $$;`+"\n"+
+			`ALTER ROLE "%s" WITH LOGIN SUPERUSER PASSWORD '%s';`,
+		user, user, user, lit,
+	)
+	cmd := exec.Command(psqlBin, "-q", "-U", currentUser, "-d", "postgres",
+		"-p", strconv.Itoa(a.pgPort), "-v", "ON_ERROR_STOP=1")
+	cmd.Stdin = strings.NewReader(sql)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("psql: %s", strings.TrimSpace(string(out)))
+	}
+	return nil
+}
 
