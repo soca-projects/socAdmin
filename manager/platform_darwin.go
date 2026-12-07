@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -16,24 +17,43 @@ func configureCmdOS(_ *exec.Cmd) {}
 
 func postInstallOS(_ *App, _ string) string { return "" }
 
-var extraSearchPaths = []string{
-	// MAMP MySQL
-	"/Applications/MAMP/Library/bin/mysql80/bin",
-	"/Applications/MAMP/Library/bin/mysql57/bin",
-	"/Applications/MAMP/Library/bin",
-	// Homebrew (arm64)
-	"/opt/homebrew/bin",
-	"/opt/homebrew/opt/mysql/bin",
-	"/opt/homebrew/opt/postgresql@17/bin",
-	"/opt/homebrew/opt/postgresql@16/bin",
-	"/opt/homebrew/opt/postgresql@15/bin",
-	"/opt/homebrew/opt/postgresql/bin",
-	"/opt/homebrew/opt/mongodb-community/bin",
-	// Homebrew (Intel)
-	"/usr/local/bin",
-	"/usr/local/opt/mysql/bin",
-	"/usr/local/opt/postgresql/bin",
-	"/usr/local/opt/mongodb-community/bin",
+var extraSearchPaths = darwinSearchPaths()
+
+func darwinSearchPaths() []string {
+	paths := []string{
+		"/Applications/MAMP/Library/bin/mysql80/bin",
+		"/Applications/MAMP/Library/bin/mysql57/bin",
+		"/Applications/MAMP/Library/bin",
+		"/opt/homebrew/bin",
+		"/opt/homebrew/opt/mysql/bin",
+		"/opt/homebrew/opt/mongodb-community/bin",
+		"/usr/local/bin",
+		"/usr/local/opt/mysql/bin",
+		"/usr/local/opt/mongodb-community/bin",
+	}
+	paths = append(paths, homebrewPgDirs()...)
+	return append(paths, "/opt/homebrew/opt/postgresql/bin", "/usr/local/opt/postgresql/bin")
+}
+
+func homebrewPgDirs() []string {
+	var dirs []string
+	for _, prefix := range []string{"/opt/homebrew/opt", "/usr/local/opt"} {
+		matches, _ := filepath.Glob(prefix + "/postgresql@*/bin")
+		dirs = append(dirs, matches...)
+	}
+	sort.Slice(dirs, func(i, j int) bool {
+		return pgVer(dirs[i]) > pgVer(dirs[j])
+	})
+	return dirs
+}
+
+func pgVer(path string) int {
+	base := filepath.Base(filepath.Dir(path))
+	if idx := strings.Index(base, "@"); idx >= 0 {
+		v, _ := strconv.Atoi(base[idx+1:])
+		return v
+	}
+	return 0
 }
 
 func binaryName() string { return "socadmin" }
@@ -146,7 +166,7 @@ func uninstallServiceOS(a *App, name string) error {
 			return fmt.Errorf("%s", string(out))
 		}
 	case "PostgreSQL":
-		for _, f := range []string{"postgresql@17", "postgresql@16", "postgresql@15", "postgresql@14", "postgresql"} {
+		for _, f := range append(installedPgFormulas(brew), "postgresql") {
 			exec.Command(brew, "services", "stop", f).CombinedOutput()
 			exec.Command(brew, "uninstall", "--force", f).CombinedOutput()
 		}
@@ -160,6 +180,25 @@ func uninstallServiceOS(a *App, name string) error {
 		return fmt.Errorf("unknown service: %s", name)
 	}
 	return nil
+}
+
+func installedPgFormulas(brew string) []string {
+	out, err := exec.Command(brew, "list", "--formula").CombinedOutput()
+	if err != nil {
+		return nil
+	}
+	var formulas []string
+	for _, f := range strings.Fields(string(out)) {
+		if strings.HasPrefix(f, "postgresql@") {
+			formulas = append(formulas, f)
+		}
+	}
+	sort.Slice(formulas, func(i, j int) bool {
+		vi, _ := strconv.Atoi(strings.TrimPrefix(formulas[i], "postgresql@"))
+		vj, _ := strconv.Atoi(strings.TrimPrefix(formulas[j], "postgresql@"))
+		return vi > vj
+	})
+	return formulas
 }
 
 // ─── Brew helper ─────────────────────────────────────────────────
@@ -379,14 +418,11 @@ func (a *App) startPostgresDarwin() error {
 	// Try brew services start
 	brew := findBrew()
 	if brew != "" {
-		for _, formula := range []string{"postgresql@17", "postgresql@16", "postgresql@15", "postgresql@14", "postgresql"} {
-			out, _ := exec.Command(brew, "list", formula).CombinedOutput()
-			if !strings.Contains(string(out), "Error") {
-				if brewServiceStart(formula) {
-					return nil
-				}
-				break
+		for _, formula := range installedPgFormulas(brew) {
+			if brewServiceStart(formula) {
+				return nil
 			}
+			break
 		}
 	}
 	// Try pg_ctl directly
@@ -411,13 +447,16 @@ func (a *App) stopPostgresDarwin() error {
 	a.unloadLaunchdService("postgresql")
 
 	// Try brew services stop
-	for _, formula := range []string{"postgresql@17", "postgresql@16", "postgresql@15", "postgresql@14", "postgresql"} {
-		if brewServiceIsRunning(formula) {
-			log.Printf("[pg stop] brew services stop %s", formula)
-			brewServiceStop(formula)
-			if waitPortClosed(a.pgPort, 3*time.Second) {
-				log.Printf("[pg stop] stopped via brew services")
-				return nil
+	brew := findBrew()
+	if brew != "" {
+		for _, formula := range installedPgFormulas(brew) {
+			if brewServiceIsRunning(formula) {
+				log.Printf("[pg stop] brew services stop %s", formula)
+				brewServiceStop(formula)
+				if waitPortClosed(a.pgPort, 3*time.Second) {
+					log.Printf("[pg stop] stopped via brew services")
+					return nil
+				}
 			}
 		}
 	}
@@ -448,16 +487,21 @@ func (a *App) stopPostgresDarwin() error {
 
 func (a *App) findPgDataDirDarwin() string {
 	home, _ := os.UserHomeDir()
-	candidates := []string{
-		"/opt/homebrew/var/postgresql@17",
-		"/opt/homebrew/var/postgresql@16",
-		"/opt/homebrew/var/postgresql@15",
-		"/opt/homebrew/var/postgresql@14",
+
+	var candidates []string
+	for _, prefix := range []string{"/opt/homebrew/var", "/usr/local/var"} {
+		matches, _ := filepath.Glob(prefix + "/postgresql@*")
+		sort.Slice(matches, func(i, j int) bool {
+			return pgVer(matches[i]+"/bin") > pgVer(matches[j]+"/bin")
+		})
+		candidates = append(candidates, matches...)
+	}
+	candidates = append(candidates,
 		"/opt/homebrew/var/postgres",
 		"/usr/local/var/postgres",
 		filepath.Join(home, "postgres-data"),
 		"/var/lib/postgresql/data",
-	}
+	)
 	for _, c := range candidates {
 		if _, err := os.Stat(filepath.Join(c, "PG_VERSION")); err == nil {
 			return c
@@ -692,3 +736,223 @@ func detectOldMongoFCV() string {
 	}
 	return ""
 }
+
+// ownsServicePortOS reports whether the local server is what answers on port,
+// rather than another program such as a Docker container publishing the same
+// port. It finds the PID via lsof and checks the process name.
+func ownsServicePortOS(name string, port int) bool {
+	pid := findPIDOnPortOS(port)
+	if pid <= 0 {
+		return false
+	}
+	var expected []string
+	switch name {
+	case "MySQL":
+		expected = []string{"mysqld", "mariadbd"}
+	case "PostgreSQL":
+		expected = []string{"postgres"}
+	case "MongoDB":
+		expected = []string{"mongod"}
+	default:
+		return true
+	}
+	out, err := exec.Command("ps", "-o", "comm=", "-p", strconv.Itoa(pid)).CombinedOutput()
+	if err != nil {
+		return false
+	}
+	comm := filepath.Base(strings.TrimSpace(string(out)))
+	for _, e := range expected {
+		if comm == e {
+			return true
+		}
+	}
+	return false
+}
+
+func canResetDBPasswordOS() bool {
+	brew := findBrew()
+	if brew == "" {
+		return false
+	}
+	out, _ := exec.Command(brew, "list", "--formula").CombinedOutput()
+	for _, f := range strings.Fields(string(out)) {
+		if f == "mysql" || strings.HasPrefix(f, "postgresql@") || f == "postgresql" {
+			return true
+		}
+	}
+	return false
+}
+
+func resetDBPasswordOS(a *App, name, user, password string) error {
+	if err := verifyUserOS(""); err != nil {
+		return err
+	}
+	switch name {
+	case "MySQL":
+		return resetMySQLPasswordDarwin(a, user, password)
+	case "PostgreSQL":
+		return resetPgPasswordDarwin(a, user, password)
+	default:
+		return fmt.Errorf("%s has no password to reset", name)
+	}
+}
+
+// ─── MySQL password reset ────────────────────────────────────────
+
+func resetMySQLPasswordDarwin(a *App, user, password string) error {
+	mysqlBin := findBin("mysql")
+	if mysqlBin == "" {
+		return fmt.Errorf("mysql client not found")
+	}
+
+	lit := escapeMySQLLiteral(password)
+	sql := mysqlAccountSQL(user, lit)
+
+	if tryMySQLDirect(mysqlBin, a.mysqlPort, sql) == nil {
+		return nil
+	}
+
+	return resetMySQLViaInitFile(a, user, password)
+}
+
+func escapeMySQLLiteral(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, `'`, `''`)
+	return s
+}
+
+func mysqlAccountSQL(user, lit string) string {
+	var b strings.Builder
+	for _, host := range []string{"localhost", "127.0.0.1"} {
+		fmt.Fprintf(&b, "CREATE USER IF NOT EXISTS '%s'@'%s' IDENTIFIED BY '%s';\n", user, host, lit)
+		fmt.Fprintf(&b, "ALTER USER '%s'@'%s' IDENTIFIED BY '%s';\n", user, host, lit)
+		fmt.Fprintf(&b, "GRANT ALL PRIVILEGES ON *.* TO '%s'@'%s' WITH GRANT OPTION;\n", user, host)
+	}
+	b.WriteString("FLUSH PRIVILEGES;\n")
+	return b.String()
+}
+
+func tryMySQLDirect(mysqlBin string, port int, sql string) error {
+	cmd := exec.Command(mysqlBin, "-u", "root", "--protocol=tcp",
+		fmt.Sprintf("--port=%d", port))
+	cmd.Stdin = strings.NewReader(sql)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%s", strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func resetMySQLViaInitFile(a *App, user, password string) error {
+	mysqldBin := findBin("mysqld")
+	if mysqldBin == "" {
+		mysqldBin = findBin("mysqld_safe")
+	}
+	if mysqldBin == "" {
+		return fmt.Errorf("mysqld not found")
+	}
+	dataDir := findMySQLDataDirDarwin()
+	if dataDir == "" {
+		return fmt.Errorf("MySQL data directory not found")
+	}
+
+	lit := escapeMySQLLiteral(password)
+	sql := mysqlAccountSQL(user, lit)
+
+	tmpDir, err := os.MkdirTemp("", "socadmin-mysql-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmpDir)
+	if err := os.Chmod(tmpDir, 0700); err != nil {
+		return err
+	}
+	initFile := filepath.Join(tmpDir, "init.sql")
+	if err := os.WriteFile(initFile, []byte(sql), 0600); err != nil {
+		return err
+	}
+
+	brew := findBrew()
+	if brew != "" {
+		exec.Command(brew, "services", "stop", "mysql").CombinedOutput()
+	}
+	a.stopMySQLDarwin()
+	if !waitPortClosed(a.mysqlPort, 5*time.Second) {
+		log.Printf("[mysql-reset] port %d still open after stop", a.mysqlPort)
+	}
+
+	cmd := exec.Command(mysqldBin,
+		fmt.Sprintf("--datadir=%s", dataDir),
+		fmt.Sprintf("--port=%d", a.mysqlPort),
+		fmt.Sprintf("--init-file=%s", initFile),
+	)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		a.startMySQLDarwin()
+		return fmt.Errorf("could not start mysqld with --init-file: %v", err)
+	}
+
+	ok := waitPortOpen(a.mysqlPort, 15*time.Second)
+
+	if pid := findPIDOnPort(a.mysqlPort); pid > 0 {
+		if proc, err := os.FindProcess(pid); err == nil {
+			proc.Signal(os.Interrupt)
+			waitPortClosed(a.mysqlPort, 5*time.Second)
+		}
+	}
+	cmd.Process.Kill()
+	cmd.Wait()
+
+	if startErr := a.startMySQLDarwin(); startErr != nil {
+		log.Printf("[mysql-reset] could not restart MySQL: %v", startErr)
+	}
+	waitPortOpen(a.mysqlPort, 10*time.Second)
+
+	if !ok {
+		return fmt.Errorf("mysqld with --init-file did not start in time")
+	}
+	return nil
+}
+
+var findMySQLDataDirDarwin = findMySQLDataDirDarwinDefault
+
+func findMySQLDataDirDarwinDefault() string {
+	for _, d := range []string{
+		"/opt/homebrew/var/mysql",
+		"/usr/local/var/mysql",
+	} {
+		if info, err := os.Stat(d); err == nil && info.IsDir() {
+			return d
+		}
+	}
+	return ""
+}
+
+// ─── PostgreSQL password reset ───────────────────────────────────
+
+func resetPgPasswordDarwin(a *App, user, password string) error {
+	psqlBin := findBin("psql")
+	if psqlBin == "" {
+		return fmt.Errorf("psql not found")
+	}
+	lit := strings.ReplaceAll(password, `'`, `''`)
+	currentUser := os.Getenv("USER")
+	if currentUser == "" {
+		currentUser = "postgres"
+	}
+	sql := fmt.Sprintf(
+		`DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '%s') THEN CREATE ROLE "%s" LOGIN SUPERUSER; END IF; END $$;`+"\n"+
+			`ALTER ROLE "%s" WITH LOGIN SUPERUSER PASSWORD '%s';`,
+		user, user, user, lit,
+	)
+	cmd := exec.Command(psqlBin, "-q", "-U", currentUser, "-d", "postgres",
+		"-p", strconv.Itoa(a.pgPort), "-v", "ON_ERROR_STOP=1")
+	cmd.Stdin = strings.NewReader(sql)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("psql: %s", strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+

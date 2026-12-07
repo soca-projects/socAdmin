@@ -78,3 +78,6 @@ func updateTrayServerState(running bool) {
 		systray.SetTooltip("Soca Manager")
 	}
 }
+
+// updateTrayStarting shows the "starting" state (only drawn on Linux for now).
+func updateTrayStarting() {}

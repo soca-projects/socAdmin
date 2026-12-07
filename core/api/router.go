@@ -214,7 +214,10 @@ func NewRouter(authRepo *auth.Repository, whitelist *security.IPWhitelist, encKe
 
 // detectInstalledSGBD checks which database engines are available on the machine.
 func detectInstalledSGBD() []string {
-	extraPaths := sgbdSearchPaths()
+	return detectInstalledSGBDIn(sgbdSearchPaths())
+}
+
+func detectInstalledSGBDIn(extraPaths []string) []string {
 
 	findBin := func(names ...string) bool {
 		for _, name := range names {
@@ -233,19 +236,23 @@ func detectInstalledSGBD() []string {
 		return false
 	}
 
-	var installed []string
-	if findBin("mysql", "mysqld") {
+	// Server binaries only: a client (mysql, psql, mongosh) stays after the
+	// server is uninstalled, and on its own the engine is not on this machine.
+	installed := []string{}
+	if findBin("mysqld", "mariadbd") {
 		installed = append(installed, "mysql")
 	}
-	if findBin("psql", "postgres") {
+	if findBin("postgres") {
 		installed = append(installed, "postgresql")
 	}
-	if findBin("mongod", "mongosh") {
+	if findBin("mongod") {
 		installed = append(installed, "mongodb")
 	}
 
-	// Fallback: if nothing detected (e.g. Docker), return all
-	if len(installed) == 0 {
+	// Nothing installed here. In Docker or on a server the databases are
+	// elsewhere, so every engine is offered. Started by Soca Manager, the
+	// machine is the user's own: an empty list lets the page say so.
+	if len(installed) == 0 && os.Getenv("SOCADMIN_MANAGER") == "" {
 		return []string{"mysql", "postgresql", "mongodb"}
 	}
 	return installed

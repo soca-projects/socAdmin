@@ -2,10 +2,12 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/user"
 	"strings"
+	"text/tabwriter"
 
 	"github.com/soleilouisol/socAdmin/core/auth"
 	"github.com/soleilouisol/socAdmin/core/logger"
@@ -56,23 +58,83 @@ func runPasswordReset(repo *auth.Repository, email string) error {
 		return fmt.Errorf("passwords do not match")
 	}
 
-	hashed, err := bcrypt.GenerateFromPassword(pass1, 12)
+	if err := setUserPassword(repo, user, pass1, "password_reset_cli"); err != nil {
+		return err
+	}
+	fmt.Printf("Password updated for %s. All refresh tokens revoked.\n", user.Email)
+	return nil
+}
+
+// runPasswordResetStdin resets a password without prompts: the new password
+// is the first line of stdin, so it never appears in argv (visible in ps)
+// nor in the shell history. Used by the Manager, which asks for the
+// computer password first.
+func runPasswordResetStdin(repo *auth.Repository, email string) error {
+	user, err := repo.FindByEmail(email)
+	if err != nil {
+		return fmt.Errorf("database error: %w", err)
+	}
+	if user == nil {
+		return fmt.Errorf("no account with the email %q", email)
+	}
+	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	if err != nil && line == "" {
+		return fmt.Errorf("failed to read the password from stdin: %w", err)
+	}
+	password := strings.TrimRight(line, "\r\n")
+	if err := auth.ValidatePassword(password); err != nil {
+		return err
+	}
+	if err := setUserPassword(repo, user, []byte(password), "password_reset_stdin"); err != nil {
+		return err
+	}
+	fmt.Printf("Password updated for %s. All refresh tokens revoked.\n", user.Email)
+	return nil
+}
+
+func setUserPassword(repo *auth.Repository, user *auth.User, password []byte, event string) error {
+	hashed, err := bcrypt.GenerateFromPassword(password, 12)
 	if err != nil {
 		return fmt.Errorf("failed to hash password: %w", err)
 	}
 	if err := repo.UpdatePassword(user.ID, string(hashed)); err != nil {
 		return fmt.Errorf("failed to update password: %w", err)
 	}
+	// Sessions opened with the old password end now.
 	repo.RevokeAllRefreshTokens(user.ID)
 
 	osUser := "unknown"
 	if u, err := osUserName(); err == nil {
 		osUser = u
 	}
-	logger.Auth(fmt.Sprintf("password_reset_cli os_user=%s", osUser), user.ID, "cli")
-
-	fmt.Printf("Password updated for %s. All refresh tokens revoked.\n", user.Email)
+	logger.Auth(fmt.Sprintf("%s os_user=%s", event, osUser), user.ID, "cli")
 	return nil
+}
+
+// runListUsers prints the accounts, for whoever forgot which email they
+// signed up with. Same trust as -reset-password: reading socadmin.db already
+// requires this machine's account (or the container's).
+func runListUsers(repo *auth.Repository, asJSON bool) error {
+	users, err := repo.ListUsers()
+	if err != nil {
+		return fmt.Errorf("database error: %w", err)
+	}
+	if asJSON {
+		if users == nil {
+			users = []auth.User{}
+		}
+		return json.NewEncoder(os.Stdout).Encode(users)
+	}
+	if len(users) == 0 {
+		fmt.Println("No account yet: the first one is created from the socAdmin page.")
+		return nil
+	}
+	w := tabwriter.NewWriter(os.Stdout, 0, 0, 3, ' ', 0)
+	fmt.Fprintln(w, "EMAIL\tROLE\tCREATED")
+	for _, u := range users {
+		fmt.Fprintf(w, "%s\t%s\t%s\n", u.Email, u.Role, u.CreatedAt.Format("2006-01-02"))
+	}
+	return w.Flush()
 }
 
 func osUserName() (string, error) {

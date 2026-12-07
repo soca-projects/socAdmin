@@ -2,6 +2,24 @@
 # Soca Manager privileged helper — runs as root via pkexec
 set -euo pipefail
 
+# installed_debs PATTERN... — the installed packages matching the globs.
+# Removing the metapackage alone (mysql-server, postgresql, mongodb-org) leaves
+# the real server (mysql-server-core-*, postgresql-18, mongodb-org-server).
+installed_debs() {
+    dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' "$@" 2>/dev/null | awk '$1 ~ /^ii/ {print $2}'
+}
+
+# remove_debs PATTERN... — apt-get remove every installed match, failing loudly
+# when nothing matches so the Manager does not report a silent success.
+remove_debs() {
+    local pkgs
+    pkgs=$(installed_debs "$@")
+    if [ -z "$pkgs" ]; then echo "No installed package matches: $*"; exit 1; fi
+    echo "Removing: $(echo $pkgs)"
+    # shellcheck disable=SC2086
+    apt-get remove -y $pkgs
+}
+
 case "${1:-}" in
     start-mysql)      systemctl start mysql 2>/dev/null || systemctl start mysqld 2>/dev/null || systemctl start mariadb ;;
     stop-mysql)       systemctl stop mysql 2>/dev/null || systemctl stop mysqld 2>/dev/null || systemctl stop mariadb ;;
@@ -15,31 +33,128 @@ case "${1:-}" in
         elif command -v dnf &>/dev/null; then dnf install -y mysql-server
         else echo "No package manager found"; exit 1; fi ;;
     remove-mysql)
-        if command -v apt-get &>/dev/null; then apt-get remove -y mysql-server
-        elif command -v dnf &>/dev/null; then dnf remove -y mysql-server
+        if command -v apt-get &>/dev/null; then remove_debs 'mysql-server*' 'mariadb-server*'
+        elif command -v dnf &>/dev/null; then dnf remove -y mysql-server 'mariadb-server*'
         else echo "No package manager found"; exit 1; fi ;;
 
     install-postgresql)
         if command -v apt-get &>/dev/null; then apt-get install -y postgresql
-        elif command -v dnf &>/dev/null; then dnf install -y postgresql-server
+        elif command -v dnf &>/dev/null; then
+            dnf install -y postgresql-server
+            # Fedora/RHEL ship an empty cluster: systemctl start fails until it is initialised.
+            if [ ! -f /var/lib/pgsql/data/PG_VERSION ]; then postgresql-setup --initdb; fi
         else echo "No package manager found"; exit 1; fi ;;
     remove-postgresql)
-        if command -v apt-get &>/dev/null; then apt-get remove -y postgresql
+        if command -v apt-get &>/dev/null; then remove_debs postgresql 'postgresql-[0-9]*'
         elif command -v dnf &>/dev/null; then dnf remove -y postgresql-server
         else echo "No package manager found"; exit 1; fi ;;
 
     install-mongodb)
         if command -v apt-get &>/dev/null; then
-            wget -qO - https://www.mongodb.org/static/pgp/server-8.0.asc | gpg --dearmor -o /usr/share/keyrings/mongodb-server-8.0.gpg 2>/dev/null || true
-            echo "deb [ arch=amd64,arm64 signed-by=/usr/share/keyrings/mongodb-server-8.0.gpg ] https://repo.mongodb.org/apt/ubuntu $(lsb_release -cs)/mongodb-org/8.0 multiverse" > /etc/apt/sources.list.d/mongodb-org-8.0.list
+            # MongoDB only publishes repos for some releases: map the running
+            # distro (Ubuntu, Debian, or a derivative like Mint) to one that exists,
+            # otherwise apt-get update fails on a codename MongoDB does not know.
+            . /etc/os-release
+            if [ "${ID:-}" = "debian" ] || { [ -z "${UBUNTU_CODENAME:-}" ] && [[ " ${ID_LIKE:-} " == *" debian "* ]]; }; then
+                repo_os="debian"; codename="${VERSION_CODENAME:-bookworm}"; component="main"
+                case "$codename" in bookworm) ;; *) codename="bookworm" ;; esac
+            else
+                repo_os="ubuntu"; codename="${UBUNTU_CODENAME:-${VERSION_CODENAME:-noble}}"; component="multiverse"
+                case "$codename" in jammy|noble) ;; *) codename="noble" ;; esac
+            fi
+            command -v gpg &>/dev/null || apt-get install -y gnupg
+            key_url="https://www.mongodb.org/static/pgp/server-8.0.asc"
+            if command -v curl &>/dev/null; then curl -fsSL "$key_url"; else wget -qO - "$key_url"; fi \
+                | gpg --batch --yes --dearmor -o /usr/share/keyrings/mongodb-server-8.0.gpg
+            echo "deb [ arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/mongodb-server-8.0.gpg ] https://repo.mongodb.org/apt/${repo_os} ${codename}/mongodb-org/8.0 ${component}" > /etc/apt/sources.list.d/mongodb-org-8.0.list
             apt-get update
             apt-get install -y mongodb-org
         elif command -v dnf &>/dev/null; then dnf install -y mongodb-org
         else echo "No package manager found"; exit 1; fi ;;
     remove-mongodb)
-        if command -v apt-get &>/dev/null; then apt-get remove -y mongodb-org
-        elif command -v dnf &>/dev/null; then dnf remove -y mongodb-org
+        if command -v apt-get &>/dev/null; then remove_debs 'mongodb-org*'
+        elif command -v dnf &>/dev/null; then dnf remove -y 'mongodb-org*'
         else echo "No package manager found"; exit 1; fi ;;
+
+    # Move a server off a port that another program (a Docker container...) holds.
+    # The port is checked strictly: this script runs as root.
+    set-port-mysql|set-port-postgresql|set-port-mongodb)
+        port="${2:-}"
+        if ! [[ "$port" =~ ^[0-9]+$ ]] || [ "$port" -lt 1024 ] || [ "$port" -gt 65535 ]; then
+            echo "Invalid port: ${port}"; exit 1
+        fi
+        case "$1" in
+            set-port-mysql)
+                # Before install too: conf.d is read by MySQL and MariaDB alike, so the
+                # package's first start already uses the free port.
+                if [ -d /etc/my.cnf.d ] && [ ! -d /etc/mysql ]; then dir=/etc/my.cnf.d; else dir=/etc/mysql/conf.d; fi
+                mkdir -p "$dir"
+                printf '[mysqld]\nport = %s\n' "$port" > "$dir/zz-socadmin-port.cnf" ;;
+            set-port-postgresql)
+                if [ -f /var/lib/pgsql/data/postgresql.conf ]; then
+                    sed -i '/^# socadmin-port$/,+1d' /var/lib/pgsql/data/postgresql.conf
+                    printf '# socadmin-port\nport = %s\n' "$port" >> /var/lib/pgsql/data/postgresql.conf
+                else
+                    for d in /etc/postgresql/*/main/conf.d; do
+                        [ -d "$d" ] && printf 'port = %s\n' "$port" > "$d/zz-socadmin-port.conf"
+                    done
+                fi ;;
+            set-port-mongodb)
+                [ -f /etc/mongod.conf ] || { echo "/etc/mongod.conf not found"; exit 1; }
+                sed -i -E "s/^([[:space:]]*port:[[:space:]]*)[0-9]+/\1${port}/" /etc/mongod.conf ;;
+        esac ;;
+
+    # Give a database account a password socAdmin can log in with: on Linux
+    # MySQL's root (auth_socket) and PostgreSQL's postgres (peer) only accept
+    # the matching system user. Works when the old password is forgotten,
+    # since root reaches both servers through their local socket.
+    # Usage: set-db-password-mysql <user>  |  set-db-password-postgresql <user> <port>
+    # The password is read from stdin, never from argv (visible in ps).
+    set-db-password-mysql|set-db-password-postgresql)
+        user="${2:-}"
+        if ! [[ "$user" =~ ^[A-Za-z_][A-Za-z0-9_]{0,31}$ ]]; then echo "Invalid user name: ${user}"; exit 1; fi
+        IFS= read -r password || true
+        # The user picks any password (even "root"): only an empty one is refused.
+        if [ -z "$password" ]; then echo "The password cannot be empty"; exit 1; fi
+        # SQL string literal: double the quotes (and, for MySQL, backslashes).
+        if [ "$1" = set-db-password-mysql ]; then
+            lit=${password//\\/\\\\}; lit=${lit//\'/\'\'}
+            systemctl is-active --quiet mysql || systemctl is-active --quiet mysqld || systemctl is-active --quiet mariadb \
+                || systemctl start mysql 2>/dev/null || systemctl start mysqld 2>/dev/null || systemctl start mariadb
+            # socAdmin connects over TCP: depending on name resolution MySQL
+            # sees it as localhost or 127.0.0.1, so both accounts exist.
+            mysql --protocol=socket -u root <<SQL
+CREATE USER IF NOT EXISTS '${user}'@'localhost' IDENTIFIED BY '${lit}';
+ALTER USER '${user}'@'localhost' IDENTIFIED BY '${lit}';
+GRANT ALL PRIVILEGES ON *.* TO '${user}'@'localhost' WITH GRANT OPTION;
+CREATE USER IF NOT EXISTS '${user}'@'127.0.0.1' IDENTIFIED BY '${lit}';
+ALTER USER '${user}'@'127.0.0.1' IDENTIFIED BY '${lit}';
+GRANT ALL PRIVILEGES ON *.* TO '${user}'@'127.0.0.1' WITH GRANT OPTION;
+FLUSH PRIVILEGES;
+SQL
+        else
+            port="${3:-5432}"
+            if ! [[ "$port" =~ ^[0-9]+$ ]]; then echo "Invalid port: ${port}"; exit 1; fi
+            lit=${password//\'/\'\'}
+            systemctl is-active --quiet postgresql || systemctl start postgresql
+            # Fedora's default pg_hba trusts "ident" on 127.0.0.1, which refuses
+            # passwords: switch those local lines to password authentication.
+            hba=/var/lib/pgsql/data/pg_hba.conf
+            if [ -f "$hba" ] && grep -qE '^host[[:space:]].*(127\.0\.0\.1/32|::1/128)[[:space:]]+ident' "$hba"; then
+                sed -i -E '/^host[[:space:]].*(127\.0\.0\.1\/32|::1\/128)/ s/ident$/scram-sha-256/' "$hba"
+                systemctl reload postgresql
+            fi
+            cd /
+            runuser -u postgres -- psql -q -p "$port" -v ON_ERROR_STOP=1 <<SQL
+DO \$\$ BEGIN
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '${user}') THEN
+    CREATE ROLE "${user}" LOGIN SUPERUSER;
+  END IF;
+END \$\$;
+ALTER ROLE "${user}" WITH LOGIN SUPERUSER PASSWORD '${lit}';
+SQL
+        fi
+        echo "Password set for ${user}" ;;
 
     *) echo "Unknown command: ${1:-}"; exit 1 ;;
 esac

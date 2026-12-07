@@ -1,2 +1,20 @@
-# Soca Manager — passwordless database service management via helper
-ALL ALL=(root) NOPASSWD: /usr/lib/soca-manager/soca-helper
+# Soca Manager — database services through soca-helper, without a password.
+#
+# Every local account may start and stop the database servers: sudo
+# matches these commands with exactly no extra argument.
+Cmnd_Alias SOCA_SERVICE = /usr/lib/soca-manager/soca-helper start-mysql, \
+                          /usr/lib/soca-manager/soca-helper stop-mysql, \
+                          /usr/lib/soca-manager/soca-helper start-postgresql, \
+                          /usr/lib/soca-manager/soca-helper stop-postgresql, \
+                          /usr/lib/soca-manager/soca-helper start-mongod, \
+                          /usr/lib/soca-manager/soca-helper stop-mongod
+ALL ALL=(root) NOPASSWD: SOCA_SERVICE
+
+# Installing, removing, moving a server to another port and setting a
+# database account's password change the machine for everyone, and the
+# socadmin account reaches every database: administrators only (sudo on
+# Debian/Ubuntu, wheel on Fedora/Arch, admin on older Ubuntu). Other
+# accounts get polkit's prompt for an administrator password instead.
+%sudo  ALL=(root) NOPASSWD: /usr/lib/soca-manager/soca-helper
+%wheel ALL=(root) NOPASSWD: /usr/lib/soca-manager/soca-helper
+%admin ALL=(root) NOPASSWD: /usr/lib/soca-manager/soca-helper

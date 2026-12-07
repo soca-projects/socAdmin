@@ -204,6 +204,7 @@ volumes:
 | `ADMIN_EMAIL` | No | — | Auto-create an admin account on first start |
 | `ADMIN_PASSWORD` | No | — | Password for the auto-created admin (min 10 chars, uppercase, lowercase, digit, special char) |
 | `JWT_SECRET` | No | auto-generated | Secret for signing JWT tokens (min 32 chars). Recommended in production |
+| `ENCRYPTION_KEY` | No | stored in `socadmin.db` | AES-256 key for saved DB passwords, 64 hex chars (`openssl rand -hex 32`). Keeps the key out of the database file. Set it on a new install: an existing install refuses a key different from the one its saved connections use |
 
 ### Database Connections
 
@@ -296,6 +297,7 @@ services:
 ### Security Checklist
 
 - Set `JWT_SECRET` explicitly (don't rely on auto-generated)
+- Set `ENCRYPTION_KEY` on new installs, so a copy of `socadmin.db` alone does not reveal saved DB passwords
 - Use strong `ADMIN_PASSWORD` (10+ chars, mixed case, digits, special)
 - Always run behind a reverse proxy with HTTPS in production
 - Never expose port 8080 directly to the internet
