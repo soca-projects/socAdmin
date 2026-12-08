@@ -124,14 +124,14 @@ jobs:
 
           create-dmg \
             --volname "Soca Manager" \
-            --volicon "manager/build/appicon.png" \
-            --background "build/macos/dmg-background.png" \
+            --volicon "build/macos/volume-icon.icns" \
             --window-pos 200 120 \
-            --window-size 660 400 \
-            --icon-size 100 \
-            --icon "Soca Manager.app" 180 260 \
+            --window-size 540 380 \
+            --icon-size 120 \
+            --icon "Soca Manager.app" 140 200 \
             --hide-extension "Soca Manager.app" \
-            --app-drop-link 480 260 \
+            --app-drop-link 400 200 \
+            --no-internet-enable \
             --codesign "$SIGNING_IDENTITY" \
             "$DMG_PATH" \
             "$APP_PATH"
