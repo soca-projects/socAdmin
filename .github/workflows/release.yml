@@ -111,6 +111,9 @@ jobs:
 
           codesign -vvv --deep --strict "$APP_PATH"
 
+      - name: Install create-dmg
+        run: brew install create-dmg
+
       - name: Create and sign DMG
         run: |
           VERSION=${VERSION#v}
@@ -119,18 +122,19 @@ jobs:
           DMG_PATH="$OUTPUT_DIR/Soca-Manager-${VERSION}-macos-${{ matrix.arch }}.dmg"
           APP_PATH="manager/build/bin/Soca Manager.app"
 
-          TEMP_DMG="$OUTPUT_DIR/temp.dmg"
-          MOUNT_DIR="/tmp/socadmin-dmg-mount"
-
-          hdiutil create -size 100m -fs HFS+ -volname "Soca Manager" "$TEMP_DMG" -ov
-          hdiutil attach "$TEMP_DMG" -mountpoint "$MOUNT_DIR"
-          cp -R "$APP_PATH" "$MOUNT_DIR/"
-          ln -s /Applications "$MOUNT_DIR/Applications"
-          hdiutil detach "$MOUNT_DIR"
-          hdiutil convert "$TEMP_DMG" -format UDZO -o "$DMG_PATH"
-          rm -f "$TEMP_DMG"
-
-          codesign --force --timestamp --sign "$SIGNING_IDENTITY" "$DMG_PATH"
+          create-dmg \
+            --volname "Soca Manager" \
+            --volicon "build/macos/volume-icon.icns" \
+            --window-pos 200 120 \
+            --window-size 540 380 \
+            --icon-size 120 \
+            --icon "Soca Manager.app" 140 200 \
+            --hide-extension "Soca Manager.app" \
+            --app-drop-link 400 200 \
+            --no-internet-enable \
+            --codesign "$SIGNING_IDENTITY" \
+            "$DMG_PATH" \
+            "$APP_PATH"
 
       - name: Notarize DMG
         env:
